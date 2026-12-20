@@ -12,6 +12,7 @@ from collections import deque
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import continuity
 import engine as e
 import policy
 import supplements
@@ -183,10 +184,17 @@ def prepare(ctx, n, row):
     branched = bool(oid(p, "refs/heads/pull-skill/shared"))
     if branched:
         git(p, "checkout", "-q", "pull-skill/shared")
-    if old_plain is not None:
-        previous = policy.contract(old_plain, n)
-    else:
-        previous = policy.contract(e.tree_files(p, "HEAD"), n) if oid(p) else {}
+    prior = (
+        old_plain
+        if old_plain is not None
+        else (e.tree_files(p, "HEAD") if oid(p) else {})
+    )
+    previous = policy.contract(prior, n) if prior else {}
+    recorded = continuity.decisions(prior)
+    if row.get("preserve"):
+        original = continuity.decisions(e.tree_files(p, row["local"]))
+        continuity.retain(original, {}, recorded)
+        recorded = original
     try:
         tip, files, why = peer.acquire(n, p)
     finally:
@@ -255,6 +263,20 @@ def prepare(ctx, n, row):
     row["git_action"] = action
     action = include_supplements(p, n, peer, row, ignored, action, branched)
     shared = e.tree_files(p, "HEAD")
+    final_notes = continuity.decisions(shared)
+    upstream_notes = continuity.decisions(files)
+    continuity.retain(recorded, upstream_notes, final_notes)
+    if n in opt.document_platform and not final_notes:
+        check(
+            not branched and n not in opt.review_baseline,
+            "document an ordinary shared checkout separately",
+        )
+        shared = continuity.document(p, n, shared)
+        final_notes = continuity.decisions(shared)
+        row["before_documentation"] = action
+        action = "DOCUMENTED"
+    row["new_decisions"] = continuity.retain(recorded, upstream_notes, final_notes)
+    row["transfer"] = {"decisions": list(final_notes.values())}
     required = supplements.check_requirements(shared, row)
     proposed = policy.contract(shared, n)
     incoming_contract = policy.contract(files, n)
@@ -323,6 +345,7 @@ def plan(ctx, opt):
         if n in hints:
             row.update(
                 action="SUCCESSOR_AVAILABLE",
+                review_reference=continuity.NOTES,
                 successors=hints[n],
                 original_present=n in peer.items,
             )
@@ -356,6 +379,11 @@ def plan(ctx, opt):
             )
         row["review_required"] = bool(
             row.get("findings")
+            or row.get("new_decisions")
+            or row.get("transfer", {}).get("decisions")
+            or row.get("transfer", {}).get("notes_needed")
+            or row.get("transfer", {}).get("signals")
+            or row.get("transfer", {}).get("setup_fields")
             or row.get("setup_review")
             or row.get("owner")
             or row.get("scan") not in (None, "safe")
@@ -364,6 +392,16 @@ def plan(ctx, opt):
             or row.get("supplements")
             or row.get("outside_git", {}).get("ignored")
         )
+    graph = {n: r.get("links", {}) for n, r in rows.items()}
+    for n, row in rows.items():
+        concerns = [
+            d
+            for d in continuity.dependencies(graph, n)
+            if rows[d].get("review_required")
+            or rows[d]["action"] in ("BLOCKED", "UNAVAILABLE", "SUCCESSOR_AVAILABLE")
+        ]
+        if concerns:
+            row["dependency_review"] = concerns
     # No similarity score: different names, counts and new skills are not evidence of harm.
     collisions = [
         n
@@ -381,6 +419,10 @@ def plan(ctx, opt):
     check(
         set(supplements.parse(opt.extra)) <= set(rows),
         "extra requested for a skill outside this plan",
+    )
+    check(
+        set(opt.document_platform) <= set(rows),
+        "documentation requested outside this plan",
     )
     result = {
         "source_id": peer.key,
@@ -609,6 +651,11 @@ def parser():
     ap.add_argument("op", choices=["inspect", "pull"])
     ap.add_argument("name", nargs="?")
     ap.add_argument("--all", action="store_true")
+    ap.add_argument(
+        "--diagnose-enclosing",
+        action="store_true",
+        help="only diagnose a named skill owned by an enclosing repository",
+    )
     source = ap.add_mutually_exclusive_group(required=True)
     source.add_argument("--source")
     source.add_argument("--host")
@@ -639,6 +686,13 @@ def parser():
         help="fetch a reviewed additional implementation file outside Git (repeatable)",
     )
     ap.add_argument("--commit-local", action="append", default=[])
+    ap.add_argument(
+        "--document-platform",
+        action="append",
+        metavar="NAME",
+        default=[],
+        help="add a reviewed static portability note if absent, in a new receiver commit",
+    )
     ap.add_argument("--adapt", action="append", default=[])
     ap.add_argument("--confirm", action="append", default=[])
     ap.add_argument("--accept-skips", action="store_true")
@@ -655,6 +709,10 @@ def main():
     os.umask(0o077)
     opt = parser().parse_args()
     check(bool(opt.name) != opt.all, "supply one skill or --all")
+    check(
+        not opt.diagnose_enclosing or opt.op == "inspect",
+        "enclosing diagnosis is inspection only",
+    )
     from hermes_constants import get_hermes_home
 
     home = Path(get_hermes_home()).resolve(strict=True)
@@ -675,6 +733,15 @@ def main():
     )
     with tempfile.TemporaryDirectory(dir=state, prefix="plan-") as tmp:
         work = Path(tmp)
+        if opt.diagnose_enclosing:
+            item = continuity.diagnose(opt, work, root)
+            report = {
+                "diagnostic_only": True,
+                "rows": {opt.name: dict(item, action="BLOCKED", review_required=True)},
+            }
+            report["id"] = token(report)
+            print(json.dumps(report, indent=2))
+            return
         peer = Peer(opt, work, root)
         check(
             not (opt.personal_peer and peer.bundle),

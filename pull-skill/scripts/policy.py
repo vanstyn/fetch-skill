@@ -2,9 +2,9 @@
 
 import json
 import re
-import sys
 from pathlib import Path
 
+import continuity
 import engine as e
 from engine import MAX_SIZE, Stop, check, git, text
 from sources import NAME, name_ok, parsed_header
@@ -173,6 +173,9 @@ def links(files):
         if isinstance(item, str) and NAME.fullmatch(item):
             edges[item] = "related"
     for f, (_, data) in files.items():
+        if f == continuity.NOTES:
+            # Historical instructions describe past behavior, not present callers.
+            continue
         if f.endswith((".py", ".md", ".sh")):
             content = body if f == "SKILL.md" else data.decode(errors="ignore")
             if f.endswith(".md"):
@@ -257,12 +260,9 @@ def assess(files, n, work, row, personal=False, approved=None):
         row["setup_review"] = required
         if not issues:
             row["portability"] = "CONFIGURABLE"
-    platforms = fm.get("platforms")
-    if (
-        platforms
-        and {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
-        not in platforms
-    ):
+    env = row["transfer"] = continuity.profile(files)
+    env["receiver"] = continuity.HOST
+    if env["declared"] and continuity.HOST not in env["declared"]:
         row["portability"] = "INCOMPATIBLE"
         raise Stop("platform incompatible; port or skip")
     if (
@@ -512,7 +512,7 @@ def adapt(p, n, row, opt, already):
     check(
         all(
             before.get(f) == after.get(f)
-            for f in (CONTRACT, "references/portability.md")
+            for f in (CONTRACT, "references/portability.md", continuity.NOTES)
         ),
         "contract conflict: private edits to shared rules",
     )

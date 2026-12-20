@@ -190,7 +190,7 @@ def probe(path, ssh=(), allow_dirty=False, *, extras=()):
     if len(words) != 4 or words[0] != "git":
         reason = {
             "dirty": DIRTY,
-            "enclosing": "enclosing repository; select a committed subtree",
+            "enclosing": "enclosing repository; inspect with --diagnose-enclosing before considering a committed subtree",
             "hooks": "configured core.hooksPath; review manually",
             "special": "unsupported Git configuration or hidden index changes",
             "unpromoted": "UNPROMOTED_CHANGES: review local branch on owning agent",
@@ -374,6 +374,10 @@ class Peer:
             and (Path(src).expanduser() / "objects").is_dir()
         ):
             self.transport = "git-only"
+            check(
+                not getattr(opt, "diagnose_enclosing", False),
+                "diagnostic requires an accessible directory, not a Git endpoint",
+            )
             if "://" in src:
                 u = urllib.parse.urlsplit(src)
                 check(

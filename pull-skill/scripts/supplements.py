@@ -15,6 +15,7 @@ _CONTROL = {
     _MANIFEST,
     policy.CONTRACT,
     "references/portability.md",
+    "references/transfer-notes.md",
     "references/origin.json",
 }
 
