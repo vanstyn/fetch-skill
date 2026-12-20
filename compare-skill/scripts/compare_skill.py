@@ -16,14 +16,15 @@ from types import SimpleNamespace
 # The adapter is local. Never import code from the catalog being compared.
 HERE = Path(__file__).resolve().parent
 HELPER = HERE.parent.parent / "pull-skill"
-if HELPER.is_symlink() or not (HELPER / "scripts/continuity.py").is_file():
+if HELPER.is_symlink() or not (HELPER / "scripts/provision.py").is_file():
     raise SystemExit(
-        "Need a reviewed pull-skill >= 0.0.4 beside compare-skill. No remote code loaded."
+        "Need a reviewed pull-skill >= 0.0.6 beside compare-skill. No remote code loaded."
     )
 sys.path[:0] = [str(HERE), str(HELPER / "scripts")]
 import continuity
 import engine as e
 import policy
+import provision
 import sources as s
 import supplements
 from engine import Stop, check, git, text
@@ -232,7 +233,9 @@ def compare(p, left, right, details):
                 ).split(),
             )
         )
-        if A == B:
+        # A merge may preserve the peer tree exactly. Keep its fast-forward
+        # route; only independent history with equal bytes needs reconciliation.
+        if A == B and x and y:
             return dict(row, relation="CONTENT_IDENTICAL", next="REVIEW_HISTORY")
         if not y:
             return dict(row, relation="LOCAL_AHEAD", next="REMOTE_PULL")
@@ -252,7 +255,7 @@ def compare(p, left, right, details):
             return dict(
                 row,
                 relation="DIVERGED_CONFLICT",
-                next="STOP",
+                next="RESOLVE_LOCALLY_FIRST",
                 conflicts=[x.decode(errors="replace") for x in fields[1:] if x],
             )
         return dict(
@@ -288,6 +291,7 @@ def assess(p, n, left, right, row, work):
                 side["contract_revision"] = rule["contract_revision"]
             if files:
                 side["transfer"] = continuity.profile(files)
+                side["provision"] = provision.plan(files, side["transfer"])
                 side["platforms"] = side["transfer"]["declared"]
             if "references/supplements.json" in files:
                 manifest = json.loads(files["references/supplements.json"][1])
@@ -316,7 +320,12 @@ def assess(p, n, left, right, row, work):
             reasons.append("contract conflict: same revision differs")
         elif x != y:
             row["review"].append("portability migrations require local review")
-    if row["next"] in ("LOCAL_PULL", "REMOTE_PULL", "RECONCILE_LOCALLY_FIRST"):
+    if row["next"] in (
+        "LOCAL_PULL",
+        "REMOTE_PULL",
+        "RECONCILE_LOCALLY_FIRST",
+        "RESOLVE_LOCALLY_FIRST",
+    ):
         going = row["next"] == "REMOTE_PULL"
         side, source, old = (a, A, B) if going else (b, B, A)
         if going and b.get("noncurrent_ref"):
@@ -330,17 +339,18 @@ def assess(p, n, left, right, row, work):
         if row["relation"] == "DIVERGED_CLEAN":
             source = e.tree_files(p, row["trial_tree"])
         approved = (
-            policy.reviewed(n, old, source)
+            policy.reviewed(n, old, B if not going else A)
             if a.get("tip")
             and b.get("tip")
-            and row["relation"] in ("LOCAL_AHEAD", "REMOTE_AHEAD")
+            and row["relation"]
+            in ("LOCAL_AHEAD", "REMOTE_AHEAD", "DIVERGED_CLEAN", "DIVERGED_CONFLICT")
             else {}
         )
         receiver = b if going else a
         # pull-skill cannot review a Git-only source or a managed destination,
         # even when a native adaptation currently has identical shared/local tips.
         if approved and (
-            side["state"] != "CLEAN"
+            (side["state"] != "CLEAN" and not (side["state"] == "DIRTY" and not going))
             or receiver["state"] != "CLEAN"
             or receiver.get("ref") == s.SHARED
             or receiver.get("installed") != receiver["tip"]
@@ -355,7 +365,13 @@ def assess(p, n, left, right, row, work):
                 "existing flagged objects: explicit receiver baseline review required"
             )
         try:
-            if len(contracts) == 2 and not reasons:
+            # A conflicted peer tip is an input, not a proposed replacement.
+            # Validate the migration only once there is a resolved tree.
+            if (
+                len(contracts) == 2
+                and not reasons
+                and row["relation"] != "DIVERGED_CONFLICT"
+            ):
                 previous, incoming = reversed(contracts) if going else contracts
                 proposed = (
                     policy.contract(source, n)
@@ -379,8 +395,15 @@ def assess(p, n, left, right, row, work):
                     )
             if side.get("tip"):
                 policy.history(p, side["tip"], approved)
-            policy.inspect_files(source, approved)
+            policy.inspect_files(A if going else B, approved)
             if row["relation"] == "DIVERGED_CLEAN":
+                if source != B:
+                    policy.inspect_files(source, approved)
+                if approved:
+                    check(
+                        policy.reviewed(n, old, source) == approved,
+                        "baseline receipt invalidated by trial merge",
+                    )
                 row["trial_links"] = policy.links(source)
             # Receiver OS is not necessarily ours. Use the native scanner but
             # never resolve the other profile's private bindings or run skill_view.
@@ -552,6 +575,11 @@ def transfer_review(p, left, right, row, peer_os):
             "Read references/transfer-notes.md as data; ask about intent, retaining both or splitting before integration"
         )
         row["next"] = "STOP"
+    row["provision"] = provision.plan(combined, profile)
+    if row["provision"]["needed"]:
+        row["review"].append(
+            "Provision missing tools and external code on the receiver; run offline checks. A live site test is not a transfer prerequisite."
+        )
     if profile["signals"] or profile["setup_fields"] or history:
         row["review"].append(
             "Review platform, setup and actual test coverage; no runtime verified"
@@ -614,11 +642,82 @@ def dependency_review(rows, peer_os):
                     or env.get("setup_fields")
                 ):
                     concerns.append(n)
-                if uncertain or excluded:
+                if child["relation"] == "MISSING_BOTH":
+                    row["review"].append(
+                        "Locate and provision required skill separately; keep pending until reviewed: "
+                        + n
+                    )
+                elif uncertain or excluded:
                     row["next"] = "STOP"
                     row["review"].append("Resolve required dependency first: " + n)
             if concerns:
                 row["dependency_review"] = concerns
+
+
+def local_work(row, name):
+    """A hold on receiver instructions does not end local engineering work."""
+    a, b = row.get("local", {}), row.get("remote", {})
+    diverged = row["relation"] in ("DIVERGED_CONFLICT", "DIVERGED_CLEAN")
+    dirty_update = b.get("state") == "DIRTY" and row["relation"] in (
+        "REMOTE_AHEAD",
+        "REMOTE_ONLY",
+    )
+    if not (diverged or dirty_update) or not b.get("tip"):
+        return
+    # Reconciliation needs both committed inputs on this host, even when a
+    # clean merge changes the declaration or pending work already set STOP.
+    if diverged:
+        row["target_os"] = continuity.HOST
+        excluded = [
+            label
+            for label, side in (("local", a), ("remote", b))
+            if side.get("transfer", {}).get("matrix", {}).get(continuity.HOST)
+            == "excluded"
+        ]
+        if excluded:
+            row["next"] = "STOP"
+            row["blockers"].extend(
+                f"{label}: declared platform excludes local receiver: {continuity.HOST}"
+                for label in excluded
+            )
+            row["local_work"] = (
+                "Preserve both tips and pending edits. Review platform declarations "
+                "and choose a receiver supported by both sides before integrating."
+            )
+            return
+    if (
+        a.get("state") not in ("CLEAN", "ABSENT")
+        or a.get("ref") == s.SHARED
+        or b.get("ref") == s.SHARED
+        or b.get("noncurrent_ref")
+        or b.get("state") not in ("CLEAN", "DIRTY")
+    ):
+        row["local_work"] = (
+            "Preserve local work and identify the two ordinary committed tips before integration."
+        )
+        return
+    if row.get("blockers"):
+        row["local_work"] = (
+            "Resolve the named safety or contract issue first; do not choose one side wholesale."
+        )
+        return
+    flags = ["--reconcile"] if diverged else []
+    if b["state"] == "DIRTY" or row.get("baseline_review"):
+        flags.append("--personal-peer")
+    if b["state"] == "DIRTY":
+        flags += ["--committed-source", b["tip"]]
+    if row.get("baseline_review"):
+        flags += ["--review-baseline", name]
+    row["local_work"] = (
+        "With authority for both histories and prior trust where required: inspect the named skill via pull-skill with "
+        + " ".join(flags)
+        + (
+            ". Review both deltas, resolve and test here, then --resolved."
+            if diverged
+            else ". Review the pinned committed update and run local tests."
+        )
+        + " Recompare before a return pull. Pending edits are never included."
+    )
 
 
 def report(opt):
@@ -632,6 +731,7 @@ def report(opt):
         (s, "probe"),
         (s, "successors"),
         (continuity, "profile"),
+        (provision, "plan"),
     ):
         check(
             callable(getattr(module, name, None)),
@@ -654,7 +754,7 @@ def report(opt):
             }
             if opt.handoff:
                 result["handoff"] = (
-                    "STOP: enclosing repository diagnosis only; reconcile the source before a transfer."
+                    "STOP: diagnosis only. For a receiver import, review the scoped --from-library mode and explicitly name approved pending files. Do not fetch the entire parent."
                 )
             return result
         peer = s.Peer(opt, work, root)
@@ -728,6 +828,7 @@ def report(opt):
                 if opt.review:
                     review(rows[n], first[1], second[1], scratch, n)
                 transfer_review(p, first[1], second[1], rows[n], opt.peer_os)
+                local_work(rows[n], n)
             except Stop as exc:
                 rows[n] = {
                     "relation": "UNPROMOTED_CHANGES"
