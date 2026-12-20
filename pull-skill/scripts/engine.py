@@ -12,6 +12,10 @@ class Stop(Exception):
     """Only sanitized, actionable diagnostics go to the caller."""
 
 
+class MergeConflict(Stop):
+    """The caller knows whether the conflicting input has its own Git history."""
+
+
 def check(ok, why):
     if not ok:
         raise Stop(why)
@@ -178,7 +182,7 @@ def integrate(path, tip):
     )
     fields = trial.stdout.partition(b"\0\0")[0].split(b"\0")
     if trial.returncode:
-        raise Stop(
+        raise MergeConflict(
             "merge conflict: "
             + ", ".join(x.decode(errors="replace") for x in fields[1:10])
         )
@@ -311,6 +315,10 @@ def import_snapshot(p, files, source_id, why):
         )
         git(snap, "add", "--", ".")
         tree = text(snap, "write-tree")
+        check(
+            tree_files(snap, tree) == files,
+            "snapshot bytes or executable modes changed during staging",
+        )
         if previous and tree == text(p, "rev-parse", previous + "^{tree}"):
             tip = previous
         elif not previous and head:

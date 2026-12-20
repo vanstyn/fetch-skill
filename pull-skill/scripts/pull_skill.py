@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import continuity
 import engine as e
 import policy
+import reconcile
 import supplements
 from engine import Stop, check, digest, fingerprint, git, inventory, oid, text
 from sources import Peer, catalog, name_ok, parsed_header, probe, successors
@@ -122,7 +123,10 @@ def prepare(ctx, n, row):
     d = destination(root, rel)
     p = work / n
     check(not d.exists() or n in local, "destination occupied; inspect before adopting")
-    check(not (d.parent / ".git").exists(), "category belongs to a repository")
+    if peer.opt.independent_receiver:
+        row["library_head"] = reconcile.independent(root, d)
+    else:
+        reconcile.check_category(root, d)
     row.update(path=rel, before=stamp(d))
     opt = peer.opt
     old_plain = None
@@ -196,13 +200,19 @@ def prepare(ctx, n, row):
         continuity.retain(original, {}, recorded)
         recorded = original
     try:
-        tip, files, why = peer.acquire(n, p)
+        if opt.committed_source and n == opt.name:
+            tip, files, why = reconcile.acquire_commit(peer, n, p, row)
+        else:
+            tip, files, why = peer.acquire(n, p)
     finally:
         if n in peer.extra_inventory:
             row["outside_git"] = peer.extra_inventory[n]
             if n in peer._extra_pins:
                 row["inventory_fingerprint"] = token(peer._extra_pins[n])
     row["source"] = tip or fingerprint(files)
+    if opt.from_library and n == opt.name:
+        check(n in peer.enclosed and not tip, "expected a scoped library snapshot")
+        row["enclosing"] = peer.enclosed[n]
     if peer.bundle:
         row["source_revision"] = peer.rev
     approved = {}
@@ -232,6 +242,25 @@ def prepare(ctx, n, row):
     )
     row["links"] = policy.links(files)
     incoming = dict(row["links"])
+    resolving = n == opt.name and (opt.reconcile or opt.resolved)
+    ordinary = (
+        tip
+        and row["local"]
+        and not branched
+        and not peer.bundle
+        and (row.get("commit_only") or peer.pins[n][1][1] == "HEAD")
+    )
+    if resolving:
+        check(
+            ordinary, "need two independent ordinary Git checkouts for reconciliation"
+        )
+        if opt.reconcile:
+            # Apply native checks to both inputs before retaining a test workspace.
+            # The integrated tree is reviewed separately and can't inherit approval.
+            policy.assess(prior, n, work, {}, opt.personal_peer, approved)
+            policy.assess(files, n, work, row, opt.personal_peer, approved)
+            reconcile.workspace(p, n, tip, row, approved)
+            return
     if old_plain is not None:
         same = old_plain == files
         if not same and tip:
@@ -248,12 +277,28 @@ def prepare(ctx, n, row):
             same, "no exact baseline for local content; preserve and reconcile manually"
         )
         row["adoption"] = "verified matching snapshot"
-    if tip:
-        action = e.integrate(p, tip)
+    if resolving:
+        action = reconcile.accept(p, n, tip, row, approved, opt.resolved)
+    elif tip:
+        try:
+            action = e.integrate(p, tip)
+        except e.MergeConflict:
+            if ordinary and reconcile.ordinary_request(opt):
+                row["_conflict_recovery"] = (
+                    "Analyze and test here: inspect the named skill with --reconcile; never edit the peer"
+                )
+            raise
     else:
         snapshot_id = digest((peer.key + "/" + peer.items[n]).encode())
         first_snapshot = not oid(p, "refs/pull-skill/snapshots/" + snapshot_id)
-        action, tip = e.import_snapshot(p, files, snapshot_id, why)
+        try:
+            action, tip = e.import_snapshot(p, files, snapshot_id, why)
+        except e.MergeConflict:
+            row["_conflict_recovery"] = (
+                "Compare the incoming snapshot and local edits against the last imported snapshot; "
+                "resolve privately on the receiver before inspecting again"
+            )
+            raise
         # Matching HEAD still creates a ref needed for the next snapshot.
         if first_snapshot and action == "IDENTICAL" and not row.get("preserve"):
             action = "BASELINED"
@@ -271,7 +316,11 @@ def prepare(ctx, n, row):
             not branched and n not in opt.review_baseline,
             "document an ordinary shared checkout separately",
         )
-        shared = continuity.document(p, n, shared)
+        check(
+            not opt.known_working_on or shared == files,
+            "owner OS evidence requires the exact source bytes and executable modes",
+        )
+        shared = continuity.document(p, n, shared, known=opt.known_working_on)
         final_notes = continuity.decisions(shared)
         row["before_documentation"] = action
         action = "DOCUMENTED"
@@ -280,6 +329,9 @@ def prepare(ctx, n, row):
     required = supplements.check_requirements(shared, row)
     proposed = policy.contract(shared, n)
     incoming_contract = policy.contract(files, n)
+    if resolving and incoming_contract:
+        # A manual integration must retain both sides' migration history.
+        policy.migration(incoming_contract, proposed, {})
     if (
         incoming_contract
         and proposed
@@ -311,8 +363,11 @@ def prepare(ctx, n, row):
         "ignored local executable or module; reconcile first",
     )
     policy.assess(candidate, n, work, row, opt.personal_peer, approved)
-    for dep, reltype in incoming.items():
-        row["links"].setdefault(dep, reltype)
+    if resolving:
+        check(oid(p) == row["resolution"], "resolve adaptations separately")
+    if not resolving and action != "MERGED":
+        for dep, reltype in incoming.items():
+            row["links"].setdefault(dep, reltype)
     row.update(
         action=action,
         tree=text(p, "rev-parse", "HEAD^{tree}"),
@@ -374,11 +429,18 @@ def plan(ctx, opt):
             )
         todo.extend(sorted(row.get("links", {})))
         if row["action"] == "BLOCKED":
-            row["recommendation"] = (
-                "SKIP; review reasons before adaptation or new implementation"
+            # A later refusal supersedes setup advice from the initial assessment.
+            row["recommendation"] = row.pop(
+                "_conflict_recovery",
+                "Resolve the specific issue and inspect again; do not infer a rewrite",
             )
         row["review_required"] = bool(
             row.get("findings")
+            or row.get("library_head")
+            or row.get("commit_only")
+            or row.get("enclosing")
+            or row.get("resolution")
+            or row.get("reconciliation")
             or row.get("new_decisions")
             or row.get("transfer", {}).get("decisions")
             or row.get("transfer", {}).get("notes_needed")
@@ -402,6 +464,10 @@ def plan(ctx, opt):
         ]
         if concerns:
             row["dependency_review"] = concerns
+        if row.get("tree") and any(
+            rows[k]["action"] == "UNAVAILABLE" for k in concerns
+        ):
+            row["runtime"] = "SETUP_PENDING"
     # No similarity score: different names, counts and new skills are not evidence of harm.
     collisions = [
         n
@@ -444,11 +510,20 @@ def selection(report, opt):
     rows = report["rows"]
     selected = sorted(set(opt.select.split(",")))
     check(
+        not opt.independent_receiver or selected == [opt.name],
+        "select only the independent receiver skill",
+    )
+    check(
         selected
         and all(
             n in rows
             and rows[n]["action"]
-            not in ("BLOCKED", "SUCCESSOR_AVAILABLE", "UNAVAILABLE")
+            not in (
+                "BLOCKED",
+                "SUCCESSOR_AVAILABLE",
+                "UNAVAILABLE",
+                "RESOLVE_IN_PRIVATE",
+            )
             for n in selected
         ),
         "invalid or blocked selection",
@@ -543,7 +618,18 @@ def publish(ctx, opt, report, state):
                 == state.stat().st_dev,
                 "cross-device install is not recoverable",
             )
-            peer.recheck(n)
+            if row.get("library_head"):
+                check(
+                    reconcile.independent(root, d) == row["library_head"],
+                    "receiver library changed",
+                )
+            if row.get("commit_only"):
+                check(
+                    reconcile.verify_commit(peer, n) == row["pending_excluded"],
+                    "source status changed",
+                )
+            else:
+                peer.recheck(n)
             if row["action"] not in ("IDENTICAL", "LOCAL_AHEAD"):
                 steps.append((n, d, stamp(work / n)))
             row["candidate"] = oid(work / n)
@@ -567,6 +653,11 @@ def publish(ctx, opt, report, state):
                     "concurrent edit",
                 )
                 policy.receiver_guard(n, d, root, rows[n])
+                if rows[n].get("library_head"):
+                    check(
+                        reconcile.independent(root, d) == rows[n]["library_head"],
+                        "receiver library changed",
+                    )
                 # A rename can take effect even if interrupted before it returns.
                 attempted.append((n, d, after))
                 if rows[n]["before"] is not None:
@@ -687,6 +778,44 @@ def parser():
     )
     ap.add_argument("--commit-local", action="append", default=[])
     ap.add_argument(
+        "--independent-receiver",
+        action="store_true",
+        help="one separate checkout not tracked by a parent skills repository",
+    )
+    ap.add_argument(
+        "--known-working-on",
+        choices=continuity.SYSTEMS,
+        help="owner-confirmed development/working OS for a new note, not an automated test result",
+    )
+    ap.add_argument(
+        "--committed-source",
+        metavar="FULL_HEAD",
+        help="explicit peer commit only; pending source edits excluded",
+    )
+    ap.add_argument(
+        "--from-library",
+        metavar="FULL_HEAD",
+        help="scoped import from skill within a shared Git library",
+    )
+    ap.add_argument(
+        "--working-file",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="approved literal pending file in the named library skill",
+    )
+    resolution = ap.add_mutually_exclusive_group()
+    resolution.add_argument(
+        "--reconcile",
+        action="store_true",
+        help="prepare an isolated two-parent resolution workspace; inspect only",
+    )
+    resolution.add_argument(
+        "--resolved",
+        metavar="PATH",
+        help="review and integrate the finished two-parent resolution",
+    )
+    ap.add_argument(
         "--document-platform",
         action="append",
         metavar="NAME",
@@ -709,6 +838,11 @@ def main():
     os.umask(0o077)
     opt = parser().parse_args()
     check(bool(opt.name) != opt.all, "supply one skill or --all")
+    reconcile.validate(opt)
+    check(
+        not opt.known_working_on or (opt.name and opt.document_platform == [opt.name]),
+        "owner OS evidence is for a single named --document-platform only",
+    )
     check(
         not opt.diagnose_enclosing or opt.op == "inspect",
         "enclosing diagnosis is inspection only",
@@ -727,13 +861,19 @@ def main():
         state.stat().st_uid == os.getuid() and state.stat().st_mode & 0o077 == 0,
         "private owner-only state directory required",
     )
+    library = (root / ".git").exists() or (root / ".git").is_symlink()
     check(
-        not any((p / ".git").exists() for p in (root, *root.parents)),
+        not any(
+            (p / ".git").exists() or (p / ".git").is_symlink() for p in root.parents
+        )
+        and (not library or opt.independent_receiver or opt.diagnose_enclosing),
         "skills root inside enclosing repository; no nested writes",
     )
     with tempfile.TemporaryDirectory(dir=state, prefix="plan-") as tmp:
         work = Path(tmp)
         if opt.diagnose_enclosing:
+            if library:
+                reconcile.library_admin(root)
             item = continuity.diagnose(opt, work, root)
             report = {
                 "diagnostic_only": True,
@@ -743,6 +883,12 @@ def main():
             print(json.dumps(report, indent=2))
             return
         peer = Peer(opt, work, root)
+        if opt.independent_receiver:
+            here = catalog(root)
+            check(opt.name in here or opt.name in peer.items, "unknown receiver path")
+            reconcile.independent(
+                root, destination(root, here.get(opt.name) or peer.items[opt.name])
+            )
         check(
             not (opt.personal_peer and peer.bundle),
             "personal-peer trust is not for Git-only sources",

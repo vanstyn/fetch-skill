@@ -313,15 +313,22 @@ class Peer:
         self.single = False
         self.bundle = None
         self.pins = {}
+        self.enclosed = {}
         self.extra_inventory = {}
         self.extras = {}
         self._extra_pins = {}
         src = opt.source or ""
-        exact = bool(getattr(opt, "extra", []))
+        library = getattr(opt, "from_library", None)
+        if library:
+            import enclosed
+
+            enclosed.request(opt)
+        exact = bool(getattr(opt, "extra", []) or library)
         direct = (
             re.fullmatch(r"([\w.@-]+):(/.*|~/.*)", src) if "://" not in src else None
         )
         if opt.host or direct:
+            check(not library or opt.host, "use --host for an SSH library")
             self.transport = "ssh"
             host = opt.host if opt.host else direct[1]
             if opt.user:
@@ -346,6 +353,7 @@ class Peer:
                     "home" if opt.host else "path",
                     "exact" if exact else "",
                     ssh=self.ssh,
+                    **({"max_bytes": 2 * 1024 * 1024} if library else {}),
                 )
                 .decode()
                 .split("\0")
@@ -374,6 +382,7 @@ class Peer:
             and (Path(src).expanduser() / "objects").is_dir()
         ):
             self.transport = "git-only"
+            check(not library, "--from-library requires a working directory")
             check(
                 not getattr(opt, "diagnose_enclosing", False),
                 "diagnostic requires an accessible directory, not a Git endpoint",
@@ -455,7 +464,7 @@ class Peer:
             self.root = supplied.resolve(strict=True)
             check(
                 not exact or self.root == supplied.absolute(),
-                "use a physical source path for --extra",
+                "use a physical source path for --from-library or --extra",
             )
             if (self.root / "SKILL.md").is_file():
                 self.single = True
@@ -466,6 +475,7 @@ class Peer:
                     self.root / "skills/SKILL.md"
                 ).exists():
                     self.root /= "skills"
+                    check(not library or not self.root.is_symlink(), "linked library")
                 self.items = catalog(self.root)
             check(self.root != root, "source and target coincide")
             src = str(self.root)
@@ -508,8 +518,18 @@ class Peer:
         import supplements
 
         rel = self.items[name]
-        for table in (self.pins, self._extra_pins, self.extras, self.extra_inventory):
+        for table in (
+            self.pins,
+            self._extra_pins,
+            self.extras,
+            self.extra_inventory,
+            self.enclosed,
+        ):
             table.pop(name, None)
+        if getattr(self.opt, "from_library", None) and name == self.opt.name:
+            import enclosed
+
+            return enclosed.acquire(self, name, self.root / rel)
         selected = supplements.parse(getattr(self.opt, "extra", []) or []).get(name, [])
         if self.bundle:
             check(not selected, "--extra unavailable for Git-only sources")
@@ -562,6 +582,10 @@ class Peer:
         )
 
     def recheck(self, name):
+        if name in self.enclosed:
+            import enclosed
+
+            return enclosed.recheck(self, name)
         # A Git-only input is the immutable revision fetched in the freshly recomputed plan.
         if self.bundle:
             return
@@ -642,7 +666,13 @@ def _peer_notices(peer):
     # A named operation can consult committed registry entries but never a
     # plain sibling's private files. Limit both catalog scope and response size.
     scope = "library" if getattr(peer.opt, "all", False) else "committed"
-    paths = list(peer.items.values())
+    # Notice discovery reads a mutable exchange tip, not the requested pin.
+    pinned = getattr(peer.opt, "committed_source", None) or getattr(
+        peer.opt, "from_library", None
+    )
+    paths = [
+        path for name, path in peer.items.items() if not pinned or name != peer.opt.name
+    ]
     for i in range(0, len(paths), 128):
         raw = io.BytesIO(
             shell(NOTICES, peer.root, scope, *paths[i : i + 128], ssh=peer.ssh)

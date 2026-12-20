@@ -644,5 +644,6 @@ with patch.object(Path,'rename',inject):runpy.run_path(script,run_name='__main__
         r = self.plan(*options)
         row = r["rows"]["pull-skill"]
         self.assertEqual(row["action"], "INSTALL", row.get("reason"))
+        self.assertEqual(row["links"], {}, "bootstrap helper must stand alone")
         self.apply(r, *options, select="pull-skill")
         self.assertEqual(git(self.B / "skills/pull-skill", "rev-parse", "HEAD"), tip)

@@ -265,18 +265,15 @@ def assess(files, n, work, row, personal=False, approved=None):
     if env["declared"] and continuity.HOST not in env["declared"]:
         row["portability"] = "INCOMPATIBLE"
         raise Stop("platform incompatible; port or skip")
-    if (
-        len(
-            {
-                x.split(" ", 1)[-1]
-                for x in issues
-                if not x.startswith(("scripts/tests/", "tests/"))
-            }
-        )
-        >= 3
-    ):
+    import provision
+
+    # An inventory of work, not a compatibility score. Never run a peer recipe.
+    row["provision"] = provision.plan(files, env)
+    needs = row["provision"]["needed"] or required or issues
+    row["runtime"] = "SETUP_PENDING" if needs else "UNTESTED"
+    if needs:
         row["recommendation"] = (
-            "DO_NOT_TRANSFER: review a separately named implementation"
+            "Check requirements; install approved missing components and configure the existing implementation. Test locally; report live checks separately."
         )
     with tempfile.TemporaryDirectory(dir=work) as d:
         root = Path(d) / n

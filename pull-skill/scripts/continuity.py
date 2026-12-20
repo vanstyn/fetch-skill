@@ -348,20 +348,30 @@ def diagnose(opt, work, root):
     }
 
 
-def document(p, name, files):
+def document(p, name, files, *, known=None):
     """Create one deterministic documentation-only commit in private staging."""
     check(NOTES not in files, "transfer record exists; append manually")
     profile_data = profile(files)
+    check(
+        not known or profile_data["matrix"][known] != "excluded",
+        "owner OS evidence contradicts declared platforms; verify before documenting",
+    )
     signals = sorted(set(profile_data["signals"]) | set(profile_data["setup_fields"]))
     evidence = ", ".join(signals) or "no known markers; manual inventory still required"
     baseline = e.fingerprint(files)
     lines = [
         f"## platform-{baseline[:16]} | platform | {name} | {baseline}",
         "Original: Static inventory of the pre-documentation payload (SHA-256 content fingerprint); not a runtime test.",
-        "Owner input: None recorded by this automated inventory. No change of intent is authorized.",
+        (
+            "Owner input: Development and working platform (owner-reported): "
+            + known
+            + ". This records the source, not validation on the receiver."
+            if known
+            else "Owner input: No development OS or successful runtime test was supplied."
+        ),
         f"Decision: Preserve behavior; check these possible dependencies individually: {evidence}.",
         "Differences: Documentation only. Do not move identities, browser profiles, trust stores, credentials or runtime data.",
-        "Return: Compare objectives and test coverage. Keep separate adapters or split if a common contract cannot be maintained.",
+        "Return: Check the existing implementation and provision its requirements first. Do not infer support on any other OS.",
     ]
     for system, risks in [
         (
@@ -378,9 +388,18 @@ def document(p, name, files):
         ),
     ]:
         availability = profile_data["matrix"][system.lower()]
-        lines.append(
-            f"{system}: untested - declaration: {availability}; verify {risks}."
-        )
+        if availability == "excluded":
+            lines.append(
+                f"{system}: unsupported - excluded by the current declaration; not tested here. Do not assume equivalent dependencies; check {risks}."
+            )
+        elif known == system.lower():
+            lines.append(
+                f"{system}: partial - source reported working; not verified by this transfer. Check {risks}."
+            )
+        else:
+            lines.append(
+                f"{system}: untested - declaration: {availability}; no working environment established. Verify {risks}."
+            )
     if set(signals) & {
         "camoufox",
         "playwright",
