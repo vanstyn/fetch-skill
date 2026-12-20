@@ -58,6 +58,8 @@ Use `"portability":"adapted"` and document the stable interface and patch bounda
 
 ## New name instead of a fork: leave a discoverable return address
 
+For a directory-backed library, notice discovery checks each Git skill’s current `pull-skill/shared` tip or ordinary `HEAD`, even when `--ref` selects a different revision for the payload. Commit the notice on the shared line. Dirty or ignored files and private implementation branches do not serve as the registry. Only a separately authorized full library inventory (`--all`) checks notices in unversioned siblings, and only outside enclosing Git repositories. A single skill directory does not authorize looking through siblings.
+
 After approval, implement a new, clearly distinct name and independent Git history using the prototype's behavior as input, not its identity. Review licensing, retain needed attribution. Test against the user's actual objective. Include a human section `Origin and intentional differences` in the new SKILL.md: old name and safe source revision, reasons not to port as-is, useful behavior kept, differences and incompatibilities, how callers should migrate, verification and rollback. Don't create a competing runnable old-name skill: it would shadow the original or trick an agent into merging a stub into it.
 
 In the **new skill** commit an inert old-name stub `references/supersedes/old-mail.json`:

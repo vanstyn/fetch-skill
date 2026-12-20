@@ -21,31 +21,92 @@ CREDENTIAL_PATTERN = re.compile(
 )
 
 
-def inspect_files(files):
+def _binary_declarations(name, raw, files):
+    # Only an exact existing package path and Git's built-in binary macro.
+    # No patterns, user-defined macros, checkout conversion, filters or drivers.
+    check(name == ".gitattributes" and len(raw) < 65536, "unsupported attribute file")
+    for line in raw.split(b"\n"):
+        if not line.strip(b" \t\r") or line.startswith(b"#"):
+            continue
+        hit = re.fullmatch(
+            rb"([A-Za-z0-9_][A-Za-z0-9_./-]*)[ \t]+binary[ \t]*\r?", line
+        )
+        # A slashless basename would match at every directory depth.
+        check(
+            hit and b"/" in hit[1] and e.safe_path(hit[1].decode()) in files,
+            "unsupported attribute: only literal packaged paths with a slash marked binary",
+        )
+
+
+# Reviewed *existing* false positives, not a generic ignore list. See decisions.md.
+# A receipt describes one inert fixture or independently verified published asset.
+# No incoming policy, filename alone, or --confirm can create a receipt.
+RECEIPTS = {}
+
+
+def reviewed(skill, baseline, proposed):
+    if "SKILL.md" not in baseline or parsed_header(baseline)[0]["name"] != skill:
+        return {}
+    return {
+        path: receipt
+        for (n, path), receipt in RECEIPTS.items()
+        if n == skill
+        and path in baseline
+        and proposed.get(path) == baseline[path]
+        and not baseline[path][0]
+        and e.digest(baseline[path][1]) == receipt[0]
+    }
+
+
+def _matches(approved, path, raw, executable=False):
+    return bool(
+        approved
+        and not executable
+        and path in approved
+        and e.digest(raw) == approved[path][0]
+    )
+
+
+class Sensitive(Stop):
+    """Do not include even the matching path in a public diagnostic."""
+
+
+def sensitive_path(name):
+    """Shared name check before either application publishes a file list."""
+    base = Path(name).name.casefold()
+    return (
+        base
+        in {
+            ".env",
+            ".netrc",
+            "credentials.json",
+            "id_rsa",
+            "id_ed25519",
+            ".npmrc",
+        }
+        or base.startswith(".env.")
+        and base != ".env.example"
+        or base.endswith(
+            (".key", ".p12", ".pem", ".sqlite", ".sqlite3", ".db", ".mbox")
+        )
+        or bool(CREDENTIAL_PATTERN.search(name.encode()))
+    )
+
+
+def inspect_files(files, approved=None):
     for name, (_, raw) in files.items():
         base = Path(name).name.casefold()
+        if base == ".gitattributes":
+            _binary_declarations(name, raw, files)
+        if sensitive_path(name) or (
+            CREDENTIAL_PATTERN.search(raw)
+            and not _matches(approved, name, raw, files[name][0])
+        ):
+            raise Sensitive(
+                "sensitive file or runtime data detected; stop for private review"
+            )
         check(
-            not (
-                base
-                in {
-                    ".env",
-                    ".netrc",
-                    "credentials.json",
-                    "id_rsa",
-                    "id_ed25519",
-                    ".npmrc",
-                }
-                or base.startswith(".env.")
-                and base != ".env.example"
-                or base.endswith(
-                    (".key", ".p12", ".pem", ".sqlite", ".sqlite3", ".db", ".mbox")
-                )
-                or CREDENTIAL_PATTERN.search(raw)
-            ),
-            "sensitive file or runtime data detected; stop for private review",
-        )
-        check(
-            base not in {".gitattributes", ".gitmodules"}
+            base != ".gitmodules"
             and not raw.startswith(b"version https://git-lfs.github.com/spec/"),
             "unsupported filters, LFS or submodules",
         )
@@ -55,28 +116,27 @@ def inspect_files(files):
         )
 
 
-def history(p, tip):
+def history(p, tip, approved=None):
     # Inspect objects reachable from this tip, including deleted content and messages.
     # No output contains the detected literal. Do not infer absence from a clean HEAD.
     entries = git(p, "rev-list", "--objects", tip).stdout.splitlines()
     check(len(entries) <= 20000, "history too large to audit here")
     ids = []
+    paths = []
     for entry in entries:
         obj, _, path = entry.partition(b" ")
         if path:
             base = path.lower().split(b"/")[-1]
-            check(
-                base
-                not in (
-                    b".env",
-                    b".netrc",
-                    b"id_ed25519",
-                    b"id_rsa",
-                    b"credentials.json",
-                ),
-                "sensitive historical path",
-            )
+            if base in (
+                b".env",
+                b".netrc",
+                b"id_ed25519",
+                b"id_rsa",
+                b"credentials.json",
+            ):
+                raise Sensitive("sensitive historical path")
         ids.append(obj)
+        paths.append(path.decode(errors="replace"))
     data = b"\n".join(ids) + b"\n"
     index = git(p, "cat-file", "--batch-check", data=data).stdout.splitlines()
     check(
@@ -88,10 +148,21 @@ def history(p, tip):
         "history too large to inspect automatically",
     )
     raw = git(p, "cat-file", "--batch", data=data).stdout
-    check(
-        not CREDENTIAL_PATTERN.search(raw),
-        "sensitive historical content; quarantine source, review and rotate if needed",
-    )
+    # Scan each framed object separately. A match in one reviewed object cannot
+    # suppress any other object, including an older/deleted version of that file.
+    pos = 0
+    for meta, path in zip(index, paths, strict=True):
+        end = raw.index(b"\n", pos)
+        check(raw[pos:end] == meta, "history object changed")
+        size = int(meta.split()[2])
+        pos = end + 1 + size
+        content = raw[end + 1 : pos]
+        pos += 1
+        if CREDENTIAL_PATTERN.search(content) and not (
+            meta.split()[1] == b"blob" and _matches(approved, path, content)
+        ):
+            raise Sensitive("sensitive historical content; review privately")
+    check(pos == len(raw), "invalid history frame")
 
 
 def links(files):
@@ -146,12 +217,13 @@ RISKS = {
 }
 
 
-def assess(files, n, work, row, personal=False):
+def assess(files, n, work, row, personal=False, approved=None):
     import tempfile
 
     from tools.skills_guard import scan_skill, should_allow_install
 
-    inspect_files(files)
+    check(not approved or personal, "baseline review requires a trusted personal peer")
+    inspect_files(files, approved)
     fm, _ = parsed_header(files)
     check(fm["name"] == n, "merged name changed")
     row["links"] = links(files)
@@ -223,8 +295,38 @@ def assess(files, n, work, row, personal=False):
             }
         )
         row["scan"] = result.verdict
-        ok, _ = should_allow_install(result)
-        check(ok is not False, "Hermes guard blocked candidate; review separately")
+        decision = result
+        if approved:
+            # Run the native scanner on the entire tree, keep its full verdict.
+            # Use Hermes' own differential finding check, restricted to identical
+            # reviewed artifacts and the single expected pattern per artifact.
+            from collections import Counter
+
+            from tools.skill_manager_scan import _finding_keys, _introduced_findings
+
+            exact = {
+                f: files[f]
+                for f in approved
+                if f in files and _matches(approved, f, files[f][1], files[f][0])
+            }
+            check(len(exact) == len(approved), "baseline receipt invalidated by merge")
+            with tempfile.TemporaryDirectory(dir=work) as temp:
+                prior = Path(temp) / n
+                prior.mkdir()
+                e.materialize(prior, exact)
+                old = scan_skill(prior, source="personal-peer", trust_level="trusted")
+                expected = [
+                    f
+                    for f in old.findings
+                    if f.file in approved and f.pattern_id == approved[f.file][1]
+                ]
+                decision = _introduced_findings(
+                    root, result, Counter(_finding_keys(prior, expected))
+                )
+            row["baseline_receipts"] = {f: list(pair) for f, pair in approved.items()}
+            row["introduced_scan"] = decision.verdict
+        ok, _ = should_allow_install(decision)
+        check(ok is True, "Hermes guard blocked candidate; review separately")
 
 
 def receiver_guard(n, d, root, row):

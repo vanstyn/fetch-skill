@@ -1,7 +1,7 @@
 ---
 name: pull-skill
 description: Use when pulling one or all skills from a peer.
-version: 0.0.1
+version: 0.0.2
 license: UNLICENSED
 author: pull-skill contributors
 platforms: [macos, linux]
@@ -20,6 +20,12 @@ Use for a named skill, a dependent group, a whole library, or a reverse pull fro
 **Why this is more than copying:** yesterday's receiver may be today's source. Every shared improvement should be able to come back without importing the other agent's identity, local-only implementation or authority. A clean Git merge is not proof of compatible behavior. A good result can be “don't transfer this.”
 
 Read `references/decisions.md` before judging candidates or bulk fit; `references/portability.md` for adaptation, inherited migrations or a replacement; `references/operations.md` for transports, conflicts, recovery and tests. These are instructions for this tool, not metadata about the peer.
+
+## Two checks before trusting a fast-forward
+
+**Git cannot include a file that is not in its tree.** For an ordinary directory-backed Git source, check `outside_git`, including ignored paths, plus declared requirements, code and setup instructions. See `references/supplements.md`. Never sweep in a working tree. Prefer committing legitimate package assets on the source with its owner's help. When that isn't possible, get permission for each exact nonsecret implementation file **before** `--extra NAME:relative/path` reads its bytes. Repeat each flag on inspect and pull. A `SUPPLEMENTED` result is a deliberate additional receiver commit; verify the source tip is an ancestor, not necessarily equal. Code cannot determine every runtime dependency from arbitrary prose. No delegated transfer of credentials or runtime state.
+
+**A scanner can flag unchanged test data.** Do not increase trust after a refusal. Read the baseline section of `references/decisions.md` first if pre-existing fixture/vendor findings are expected. No blanket exemption for binary files, tests or vendored code. Scan both historical and installed content. If no specifically reviewed workflow applies, stop.
 
 ## Run in this order
 

@@ -1,9 +1,13 @@
 """Catalog and read-only transports. No source hooks, config or working data are copied with Git."""
 
 import io
+import os
 import re
+import selectors
 import shlex
+import subprocess
 import tarfile
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -14,6 +18,7 @@ from engine import Stop, check, command, digest, fetch, fingerprint, inventory
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 SHARED = "refs/heads/pull-skill/shared"
 LOCAL = "pull-skill/local"
+DIRTY = "uncommitted staged, unstaged or untracked changes; review on owning agent"
 
 
 def name_ok(name):
@@ -79,9 +84,16 @@ if g config --local --get-regexp '^remote\..*\.uploadpack' >/dev/null; then echo
 if g config --local --get-regexp '^(filter\.|core\.(worktree|sparsecheckout)|include|extensions\.partialclone|remote\..*\.promisor|merge\..*\.driver)' >/dev/null; then echo special; exit; fi
 flags=$(g ls-files -v)
 if printf '%s\n' "$flags" | grep -q '^[a-zS] '; then echo special; exit; fi
-st=$(g status --porcelain=v1 --untracked-files=all --ignore-submodules=none)
-[ -z "$st" ] || { echo dirty; exit; }
+if [ "${2:-}" = exact ]; then
+    g status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none
+else
+    st=$(g status --porcelain=v1 --untracked-files=all --ignore-submodules=none)
+    [ -z "$st" ] || { echo dirty; exit; }
+fi
 branch=$(g symbolic-ref -q HEAD) || { echo detached; exit; }
+if [ "${2:-}" = exact ]; then
+    case "$branch" in refs/heads/*) :;; *) echo wrongbranch; exit;; esac
+fi
 head=$(g rev-parse --verify HEAD)
 if g show-ref --verify --quiet refs/heads/pull-skill/shared; then
     tip=$(g rev-parse refs/heads/pull-skill/shared)
@@ -97,17 +109,60 @@ fi
 """
 
 
-def shell(script, *args, ssh=()):
+def _bounded(cmd, env, script, max_bytes):
+    # Limit *received* bytes even if a remote tar or Git ignores sender-side limits.
+    # Only short, fixed shell scripts go to stdin. Do not buffer remote diagnostics.
+    deadline = time.monotonic() + 120
+    data = bytearray()
+    try:
+        with (
+            subprocess.Popen(
+                cmd,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            ) as proc,
+            selectors.DefaultSelector() as sel,
+        ):
+            try:
+                proc.stdin.write(script.encode())
+                proc.stdin.close()
+                sel.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    check(
+                        sel.select(deadline - time.monotonic()), "source read timeout"
+                    )
+                    block = os.read(proc.stdout.fileno(), 65536)
+                    if not block:
+                        break
+                    data.extend(block)
+                    check(len(data) <= max_bytes, "source read exceeds byte limit")
+                check(
+                    proc.wait(timeout=deadline - time.monotonic()) == 0,
+                    "source read failed; inspect privately",
+                )
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Stop("unable to read bounded source data") from exc
+    return bytes(data)
+
+
+def shell(script, *args, ssh=(), max_bytes=None):
     cmd = ["sh", "-s", "--", *map(str, args)]
     if ssh:
         cmd = [*ssh, shlex.join(cmd)]
-    import os
-
     env = {
         k: v
         for k, v in os.environ.items()
         if not k.startswith("GIT_") or k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")
     }
+    if max_bytes is not None:
+        return _bounded(cmd, env, script, max_bytes)
+    if script == NOTICES:
+        return _bounded(cmd, env, script, 2 * 1024 * 1024)
     return command(
         cmd,
         env=env,
@@ -116,15 +171,25 @@ def shell(script, *args, ssh=()):
     ).stdout
 
 
-def probe(path, ssh=(), allow_dirty=False):
-    words = shell(PROBE, path, ssh=ssh).decode().strip().split()
+def probe(path, ssh=(), allow_dirty=False, *, extras=()):
+    if extras:
+        # Only a literal untracked status record can be exempt. Never use Git
+        # pathspec exclusions: those would also hide edits to tracked files.
+        raw = shell(PROBE, path, "exact", ssh=ssh, max_bytes=2 * 1024 * 1024)
+        *changes, report = raw.split(b"\0")
+        allowed = {b"?? " + path.encode() for path in extras}
+        if any(change not in allowed for change in changes):
+            report = b"dirty"
+    else:
+        report = shell(PROBE, path, ssh=ssh)
+    words = report.decode().strip().split()
     if words == ["plain"]:
         return ("plain", "", "")
     if words == ["dirty"] and allow_dirty:
         return ("dirty", "", "")
     if len(words) != 4 or words[0] != "git":
         reason = {
-            "dirty": "uncommitted staged, unstaged or untracked changes; review on owning agent",
+            "dirty": DIRTY,
             "enclosing": "enclosing repository; select a committed subtree",
             "hooks": "configured core.hooksPath; review manually",
             "special": "unsupported Git configuration or hidden index changes",
@@ -151,6 +216,10 @@ LIST = r"""
 set -eu
 case "$1" in '~/'*) base="$HOME/${1#??}";; /*) base=$1;; *) exit 22;; esac
 cd -P "$base"
+if [ "${3:-}" = exact ]; then
+    [ "$PWD" = "${base%/}" ] || exit 23
+    [ "$2" != home ] || [ ! -L skills ] || exit 23
+fi
 if [ -f SKILL.md ]; then
     printf '%s\0%s\0%s\0' single "$(dirname "$PWD")" "${PWD##*/}"; exit
 fi
@@ -244,7 +313,11 @@ class Peer:
         self.single = False
         self.bundle = None
         self.pins = {}
+        self.extra_inventory = {}
+        self.extras = {}
+        self._extra_pins = {}
         src = opt.source or ""
+        exact = bool(getattr(opt, "extra", []))
         direct = (
             re.fullmatch(r"([\w.@-]+):(/.*|~/.*)", src) if "://" not in src else None
         )
@@ -267,7 +340,13 @@ class Peer:
             self.ssh = self.sshcmd + [host]
             base = opt.hermes_home if opt.host else direct[2]
             found = (
-                shell(LIST, base, "home" if opt.host else "path", ssh=self.ssh)
+                shell(
+                    LIST,
+                    base,
+                    "home" if opt.host else "path",
+                    "exact" if exact else "",
+                    ssh=self.ssh,
+                )
                 .decode()
                 .split("\0")
             )
@@ -328,10 +407,11 @@ class Peer:
                     opt.ref in ("HEAD", SHARED),
                     "explicit local or unclassified ref on adapted repository",
                 )
+            self.exchange_ref = SHARED if shared else opt.ref
             self.rev = fetch(
                 self.repo,
                 src,
-                SHARED if shared else opt.ref,
+                self.exchange_ref,
                 shared.split()[0] if shared else None,
                 ssh=self.sshcmd,
             )
@@ -367,7 +447,12 @@ class Peer:
             src += f"#{sub}"
         else:
             self.transport = "local"
-            self.root = Path(src).expanduser().resolve(strict=True)
+            supplied = Path(src).expanduser()
+            self.root = supplied.resolve(strict=True)
+            check(
+                not exact or self.root == supplied.absolute(),
+                "use a physical source path for --extra",
+            )
             if (self.root / "SKILL.md").is_file():
                 self.single = True
                 self.items = {name_ok(self.root.name): self.root.name}
@@ -380,12 +465,50 @@ class Peer:
                 self.items = catalog(self.root)
             check(self.root != root, "source and target coincide")
             src = str(self.root)
-        check(self.items, "no source skills found")
+        # A verified, empty directory is a useful comparison target on a new
+        # agent. An inaccessible catalog, failed probe or empty Git URL isn't.
+        check(
+            self.items or (getattr(opt, "compare_empty", False) and not self.bundle),
+            "no source skills found",
+        )
         self.key = digest(src.encode())
 
+    def _snapshot(self, name, path, selected, *, first=False):
+        import supplements
+
+        if not self.ssh:
+            check(path.resolve() == path, "linked source directory")
+        info = probe(path, self.ssh, allow_dirty=True, extras=selected)
+        if info[0] == "plain":
+            check(not selected, "--extra requires a Git checkout")
+            return info, None, {}
+        listing, stamp = supplements.metadata(self, name)
+        check(listing, "source changed during inventory")
+        if first:
+            self.extra_inventory[name] = listing
+        check(info[0] != "dirty", DIRTY)
+        if selected:
+            check(
+                info[1] == self.opt.ref == "HEAD",
+                "--extra requires an ordinary active Git HEAD",
+            )
+            check(
+                set(selected) <= set(listing["untracked"] + listing["ignored"]),
+                "--extra must name an untracked or ignored file in this skill",
+            )
+            files, content = supplements.payload(self, name, selected)
+            return info, (stamp, content), files
+        return info, stamp, {}
+
     def acquire(self, name, p):
+        import supplements
+
         rel = self.items[name]
+        for table in (self.pins, self._extra_pins, self.extras, self.extra_inventory):
+            table.pop(name, None)
+        selected = supplements.parse(getattr(self.opt, "extra", []) or []).get(name, [])
         if self.bundle:
+            check(not selected, "--extra unavailable for Git-only sources")
             sub = self.subs[name]
             if sub:
                 return (
@@ -395,9 +518,7 @@ class Peer:
                 )
             return fetch(p, str(self.repo), self.rev, self.rev), None, ""
         path = self.root / rel
-        if not self.ssh:
-            check(path.resolve() == path, "linked source directory")
-        info = probe(path, self.ssh)
+        info, stamp, extras = self._snapshot(name, path, selected, first=True)
         if info[0] == "plain":
             check(self.opt.ref == "HEAD", "plain directory has no ref")
 
@@ -418,7 +539,13 @@ class Peer:
                 p, url, ref, info[2] if ref == info[1] else None, ssh=self.sshcmd
             )
             files = None
-        check(probe(path, self.ssh) == info, "source changed during transfer")
+        check(
+            self._snapshot(name, path, selected)[:2] == (info, stamp),
+            "source changed during transfer",
+        )
+        if selected:
+            self.extras[name] = extras
+        self._extra_pins[name] = selected, stamp
         self.pins[name] = (
             path,
             info,
@@ -435,7 +562,11 @@ class Peer:
         if self.bundle:
             return
         path, info, fp = self.pins[name]
-        check(probe(path, self.ssh) == info, "source changed before publication")
+        selected, stamp = self._extra_pins[name]
+        check(
+            self._snapshot(name, path, selected)[:2] == (info, stamp),
+            "source changed before publication",
+        )
         if fp:
             files = snapshot_ssh(self, path) if self.ssh else inventory(path)
             check(fingerprint(files) == fp, "snapshot changed before publication")
@@ -445,17 +576,82 @@ class Peer:
 # Also accept origin.json for a single prototype. Never follow the hint automatically.
 NOTICES = r"""
 set -eu
+export GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0 LC_ALL=C
 cd -P "$1"
-for d in * */*; do
+scope=$2; shift 2
+g(){ git -c core.fsmonitor=false "$@"; }
+notice_path(){
+  # Reject embedded newlines before the line-oriented grammar check.
+  case "$1" in *[!a-z0-9_./-]*) return 1;; esac
+  printf '%s\n' "$1" | grep -Eq '^references/(origin|supersedes/[a-z0-9][a-z0-9_-]{0,63})\.json$'
+}
+for d do
   [ -f "$d/SKILL.md" ] || continue
-  [ ! -L "$d" ] && [ ! -L "${d%%/*}" ] && [ ! -L "$d/references" ] && [ ! -L "$d/references/supersedes" ] || continue
+  [ ! -L "$d" ] && [ ! -L "${d%%/*}" ] && [ ! -L "$d/.git" ] || continue
+  if [ -e "$d/.git" ]; then
+    [ -d "$d/.git" ] || continue
+    (
+      cd -P "$d"
+      [ "$(g rev-parse --show-toplevel)" = "$PWD" ] || exit 0
+      if g show-ref --verify --quiet refs/heads/pull-skill/shared; then
+        ref=refs/heads/pull-skill/shared
+      else
+        [ "$?" -eq 1 ] || exit 0
+        branch=$(g symbolic-ref -q HEAD) || exit 0
+        [ "$branch" != refs/heads/pull-skill/local ] || exit 0
+        ref=HEAD
+      fi
+      rev=$(g rev-parse --verify "$ref^{commit}" 2>/dev/null) || exit 0
+      # Discard a failed sibling's partial listing before reading any blobs.
+      entries=$(g ls-tree -rl "$rev" -- references/origin.json references/supersedes) || exit 0
+      printf '%s\n' "$entries" |
+        while read -r mode kind obj len path; do
+          [ "$mode" = 100644 ] && [ "$kind" = blob ] && [ "$len" -lt 16384 ] || continue
+          notice_path "$path" || continue
+          printf '%s %s %s\n' "${d##*/}" "$path" "$len"
+          g cat-file blob "$obj"
+        done
+    )
+    continue
+  fi
+  [ "$scope" = library ] || continue
+  # Match PROBE: an enclosing checkout is not an unversioned skill.
+  ancestor=$PWD/$d
+  while [ -n "$ancestor" ]; do
+    if [ -e "$ancestor/.git" ] || [ -L "$ancestor/.git" ]; then continue 2; fi
+    ancestor=${ancestor%/*}
+  done
+  [ ! -L "$d/references" ] && [ ! -L "$d/references/supersedes" ] || continue
   for f in "$d/references/origin.json" "$d"/references/supersedes/*.json; do
     [ -f "$f" ] && [ ! -L "$f" ] || continue
-    [ "$(wc -c < "$f")" -lt 16384 ] || continue
-    printf '%s\0' "${d##*/}"; cat "$f"; printf '\0'
+    path=${f#"$d/"}
+    notice_path "$path" || continue
+    [ "$(find "$f" -prune -type f -links 1 -size -16384c -print)" = "$f" ] || continue
+    len=$(wc -c < "$f")
+    printf '%s %s %d\n' "${d##*/}" "$path" "$len"; cat "$f"
   done
 done
 """
+
+
+def _peer_notices(peer):
+    # A named operation can consult committed registry entries but never a
+    # plain sibling's private files. Limit both catalog scope and response size.
+    scope = "library" if getattr(peer.opt, "all", False) else "committed"
+    paths = list(peer.items.values())
+    for i in range(0, len(paths), 128):
+        raw = io.BytesIO(
+            shell(NOTICES, peer.root, scope, *paths[i : i + 128], ssh=peer.ssh)
+        )
+        while header := raw.readline():
+            m = re.fullmatch(
+                rb"([a-z0-9_-]+) references/(?:origin|supersedes/([a-z0-9_-]+))\.json ([0-9]{1,5})\n",
+                header,
+            )
+            check(m and int(m[3]) < 16384, "invalid notice metadata")
+            data = raw.read(int(m[3]))
+            check(len(data) == int(m[3]), "incomplete notice")
+            yield m[1].decode(), m[2].decode() if m[2] else None, data
 
 
 def _git_notices(peer):
@@ -476,13 +672,12 @@ def successors(peer):
     if peer.bundle:
         records = _git_notices(peer)
     else:
-        fields = shell(NOTICES, peer.root, ssh=peer.ssh).split(b"\0")
-        records = ((n.decode(), None, v) for n, v in zip(fields[::2], fields[1::2]))
+        records = _peer_notices(peer)
     out = {}
     for n, expected, v in records:
         try:
             notice = json.loads(v)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if (
             not isinstance(notice, dict)

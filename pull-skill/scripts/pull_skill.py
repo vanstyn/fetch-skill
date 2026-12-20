@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engine as e
 import policy
+import supplements
 from engine import Stop, check, digest, fingerprint, git, inventory, oid, text
 from sources import Peer, catalog, name_ok, parsed_header, probe, successors
 
@@ -60,6 +61,58 @@ def destination(root, rel):
         "overlapping skills",
     )
     return d
+
+
+def include_supplements(p, n, peer, row, ignored, action, branched):
+    """A requested external asset becomes a transparent, ordinary receiving commit."""
+    extra = peer.extras.get(n, {})
+    requested = supplements.parse(peer.opt.extra).get(n, [])
+    check(
+        sorted(extra) == sorted(requested),
+        "requested extra unavailable; inspect source",
+    )
+    if not extra:
+        return action
+    files = e.tree_files(p, "HEAD")
+    check(
+        not branched and not peer.bundle and peer.opt.ref == "HEAD",
+        "supplements require standalone ordinary Git",
+    )
+    check(
+        not (set(ignored) & set(extra)), "ignored local path collision; review manually"
+    )
+    policy.inspect_files(extra)
+    e.validate({**files, **extra})
+    row["supplements"] = {
+        f: {"sha256": digest(b), "bytes": len(b), "executable": x}
+        for f, (x, b) in extra.items()
+    }
+    added = {}
+    for f, v in extra.items():
+        if f in files:
+            check(
+                files[f] == v, "supplement collision: " + f + "; reconcile explicitly"
+            )
+        else:
+            check(not (p / f).exists(), "destination collision: " + f)
+            added[f] = v
+    if not added:
+        return action
+    e.materialize(p, added)
+    # Literal pathspecs only: never use add-all or bring in another ignored file.
+    git(p, "add", "-f", "--", *[":(literal)" + x for x in sorted(added)])
+    e.save(
+        p,
+        "Track approved supplemental files from "
+        + peer.transport
+        + " outside source Git history\n\nPull-Skill-Source: "
+        + row["source"],
+    )
+    check(
+        e.tree_files(p, "HEAD") == {**files, **extra},
+        "supplement content changed during commit",
+    )
+    return "SUPPLEMENTED"
 
 
 def prepare(ctx, n, row):
@@ -134,14 +187,38 @@ def prepare(ctx, n, row):
         previous = policy.contract(old_plain, n)
     else:
         previous = policy.contract(e.tree_files(p, "HEAD"), n) if oid(p) else {}
-    tip, files, why = peer.acquire(n, p)
+    try:
+        tip, files, why = peer.acquire(n, p)
+    finally:
+        if n in peer.extra_inventory:
+            row["outside_git"] = peer.extra_inventory[n]
+            if n in peer._extra_pins:
+                row["inventory_fingerprint"] = token(peer._extra_pins[n])
     row["source"] = tip or fingerprint(files)
     if peer.bundle:
         row["source_revision"] = peer.rev
+    approved = {}
     if tip:
-        policy.history(p, tip)
         files = e.tree_files(p, tip)
-    policy.inspect_files(files)
+    if n in opt.review_baseline:
+        check(
+            tip
+            and row["local"]
+            and opt.personal_peer
+            and not branched
+            and not row.get("preserve")
+            and not peer.bundle,
+            "baseline review requires clean, ordinary existing personal-peer checkouts",
+        )
+        baseline = e.tree_files(p, row["local"])
+        approved = policy.reviewed(n, baseline, files)
+        check(
+            approved and all((d / f).read_bytes() == baseline[f][1] for f in approved),
+            "no exact reviewed baseline; cannot approve new or changed findings",
+        )
+    if tip:
+        policy.history(p, tip, approved)
+    policy.inspect_files(files, approved)
     check(
         parsed_header(files)[0]["name"] == n, "directory and declared skill name differ"
     )
@@ -175,7 +252,11 @@ def prepare(ctx, n, row):
     if row.get("preserve") and action in ("LOCAL_AHEAD", "IDENTICAL"):
         action = "PRESERVED"
     row["behind"] = action == "FAST_FORWARD"
-    proposed = policy.contract(e.tree_files(p, "HEAD"), n)
+    row["git_action"] = action
+    action = include_supplements(p, n, peer, row, ignored, action, branched)
+    shared = e.tree_files(p, "HEAD")
+    required = supplements.check_requirements(shared, row)
+    proposed = policy.contract(shared, n)
     incoming_contract = policy.contract(files, n)
     if (
         incoming_contract
@@ -190,6 +271,8 @@ def prepare(ctx, n, row):
     git(p, "fsck", "--full", "--no-dangling")
     probe(p)
     candidate = e.tree_files(p, "HEAD")
+    if candidate != shared:
+        supplements.check_requirements(candidate, row, required)
     for key, contents in ignored.items():
         check(
             key not in candidate
@@ -205,7 +288,7 @@ def prepare(ctx, n, row):
         ),
         "ignored local executable or module; reconcile first",
     )
-    policy.assess(candidate, n, work, row, opt.personal_peer)
+    policy.assess(candidate, n, work, row, opt.personal_peer, approved)
     for dep, reltype in incoming.items():
         row["links"].setdefault(dep, reltype)
     row.update(
@@ -250,6 +333,10 @@ def plan(ctx, opt):
         try:
             prepare(ctx, n, row)
         except Stop as exc:
+            if isinstance(exc, policy.Sensitive):
+                # A name listed before the content scan may itself be sensitive.
+                for key in ("outside_git", "supplements", "required_files"):
+                    row.pop(key, None)
             row.update(action="BLOCKED", reason=str(exc))
         except (
             OSError,
@@ -273,6 +360,9 @@ def plan(ctx, opt):
             or row.get("owner")
             or row.get("scan") not in (None, "safe")
             or row.get("contract")
+            or row.get("baseline_receipts")
+            or row.get("supplements")
+            or row.get("outside_git", {}).get("ignored")
         )
     # No similarity score: different names, counts and new skills are not evidence of harm.
     collisions = [
@@ -287,6 +377,10 @@ def plan(ctx, opt):
         opt.all
         and len(collisions) >= 2
         and 2 * len(collisions) >= len(set(local) & set(peer.items))
+    )
+    check(
+        set(supplements.parse(opt.extra)) <= set(rows),
+        "extra requested for a skill outside this plan",
     )
     result = {
         "source_id": peer.key,
@@ -529,7 +623,21 @@ def parser():
         action="store_true",
         help="only with explicit owner trust for this local/SSH peer",
     )
+    ap.add_argument(
+        "--review-baseline",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="personal peers only: compare pinned, already installed fixture/vendor findings",
+    )
     ap.add_argument("--adopt", action="append", default=[])
+    ap.add_argument(
+        "--extra",
+        action="append",
+        default=[],
+        metavar="NAME:FILE",
+        help="fetch a reviewed additional implementation file outside Git (repeatable)",
+    )
     ap.add_argument("--commit-local", action="append", default=[])
     ap.add_argument("--adapt", action="append", default=[])
     ap.add_argument("--confirm", action="append", default=[])

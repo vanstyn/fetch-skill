@@ -155,6 +155,8 @@ class Guardrails(unittest.TestCase):
             src.rename(self.fx.base / "moved")
             library = peer(sibling.parent)
             self.assertFalse(library.single)
+            self.assertEqual(sources.successors(library), {}, "missing scope is narrow")
+            library.opt.all = True
             self.assertEqual(sources.successors(library), {"original": ["other"]})
 
     def test_credential_whitespace_stays_on_one_line(self):
