@@ -63,6 +63,8 @@ From the reviewed checkout run python3 -I -B scripts/launch.py --help. If compat
 
 
 def render(result, opt, home):
+    if result.get("peer_os") == "windows":
+        return "STOP: native Windows needs a separate port of the receiver workflow; do not bootstrap the POSIX helper."
     path = route(opt, home)
     if not path:
         return "STOP: establish the return SSH alias visible from the receiving agent; rerun with --return-host. No reverse connectivity was verified."
@@ -108,6 +110,9 @@ def render(result, opt, home):
         return "STOP: verify the receiving library path manually."
     lines = [
         f"You are the RECEIVER. Work only in the authorized profile whose skills directory is {peer_root}. Verify that path before starting. No writes on the source.",
+        "Expected receiver OS: "
+        + result.get("peer_os", "unknown")
+        + ". Verify the actual runtime before bootstrapping. STOP unless macOS or Linux. Check all dependencies, browser profiles, proxies and platform-specific tests; the source OS does not prove support here. Read any references/transfer-notes.md privately before deciding. Keep the original, split, adopt or decline according to this owner's objectives.",
         f"Source from here: {address}, SSH port {port or 'from SSH config'}, Hermes home {base}. Return access has NOT been tested. Verify the SSH route and host key locally; never disable checking or share credentials.",
         "Expected pull-skill commit: "
         + helper["tip"]

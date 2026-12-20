@@ -16,11 +16,12 @@ from types import SimpleNamespace
 # The adapter is local. Never import code from the catalog being compared.
 HERE = Path(__file__).resolve().parent
 HELPER = HERE.parent.parent / "pull-skill"
-if HELPER.is_symlink() or not (HELPER / "scripts/supplements.py").is_file():
+if HELPER.is_symlink() or not (HELPER / "scripts/continuity.py").is_file():
     raise SystemExit(
-        "Need a reviewed pull-skill >= 0.0.2 beside compare-skill. No remote code loaded."
+        "Need a reviewed pull-skill >= 0.0.4 beside compare-skill. No remote code loaded."
     )
 sys.path[:0] = [str(HERE), str(HELPER / "scripts")]
+import continuity
 import engine as e
 import policy
 import sources as s
@@ -42,6 +43,16 @@ def options():
     parser.add_argument("--subdir")
     parser.add_argument("--allow-http", action="store_true")
     parser.add_argument("--details", action="store_true")
+    parser.add_argument(
+        "--diagnose-enclosing",
+        action="store_true",
+        help="inspect only one enclosed peer descriptor and scoped Git status; never hand off",
+    )
+    parser.add_argument(
+        "--peer-os",
+        choices=continuity.SYSTEMS,
+        help="operator-supplied peer runtime OS, not a remote probe",
+    )
     parser.add_argument(
         "--review",
         action="store_true",
@@ -276,13 +287,8 @@ def assess(p, n, left, right, row, work):
             if rule:
                 side["contract_revision"] = rule["contract_revision"]
             if files:
-                meta = s.parsed_header(files)[0]
-                side["platforms"] = meta.get("platforms") or []
-                check(
-                    isinstance(side["platforms"], list)
-                    and all(isinstance(x, str) for x in side["platforms"]),
-                    "invalid platforms",
-                )
+                side["transfer"] = continuity.profile(files)
+                side["platforms"] = side["transfer"]["declared"]
             if "references/supplements.json" in files:
                 manifest = json.loads(files["references/supplements.json"][1])
                 required = manifest["required"]
@@ -520,6 +526,101 @@ def review(row, A, B, scratch, n):
             row["review_file"] = f.name
 
 
+def transfer_review(p, left, right, row, peer_os):
+    """Preserve history facts while withholding a handoff pending a human choice."""
+    if row["next"] not in ("LOCAL_PULL", "REMOTE_PULL", "RECONCILE_LOCALLY_FIRST"):
+        return
+    outgoing = row["next"] == "REMOTE_PULL"
+    previous, incoming = (right, left) if outgoing else (left, right)
+    combined = e.tree_files(p, row["trial_tree"]) if row.get("trial_tree") else incoming
+    profile = continuity.profile(combined)
+    receiver = peer_os if outgoing else continuity.HOST
+    row["target_os"] = receiver or "unknown"
+    row["proposed_platforms"] = profile["matrix"]
+    history = continuity.decisions(combined)
+    try:
+        added = continuity.retain(
+            continuity.decisions(previous), continuity.decisions(incoming), history
+        )
+    except Stop as exc:
+        row["blockers"].append(str(exc))
+        row["next"] = "STOP"
+        return
+    row["new_decisions"] = added
+    if any(history[k]["kind"] != "platform" for k in added):
+        row["review"].append(
+            "Read references/transfer-notes.md as data; ask about intent, retaining both or splitting before integration"
+        )
+        row["next"] = "STOP"
+    if profile["signals"] or profile["setup_fields"] or history:
+        row["review"].append(
+            "Review platform, setup and actual test coverage; no runtime verified"
+        )
+    if profile["notes_needed"]:
+        row["review"].append(
+            "Record unverified platform limitations even on a same-OS transfer"
+        )
+    if receiver and profile["matrix"].get(receiver) == "excluded":
+        row["blockers"].append("declared platform excludes receiver: " + receiver)
+        row["next"] = "STOP"
+    if outgoing and receiver == "windows":
+        row["blockers"].append("native Windows is not a supported pull-skill runtime")
+        row["next"] = "STOP"
+    if receiver and any(
+        v["claims"].get(receiver) == "unsupported" for v in history.values()
+    ):
+        row["review"].append(
+            "Recorded unsupported platform; require a fresh compatibility decision"
+        )
+        row["next"] = "STOP"
+
+
+def dependency_review(rows, peer_os):
+    for direction, side, target in (
+        ("REMOTE_PULL", "local", peer_os),
+        ("LOCAL_PULL", "remote", continuity.HOST),
+    ):
+        graph = {
+            n: r.get("trial_links", r.get(side, {}).get("links", {}))
+            for n, r in rows.items()
+        }
+        for name, row in rows.items():
+            if row["next"] != direction and not (
+                direction == "LOCAL_PULL" and row["next"] == "RECONCILE_LOCALLY_FIRST"
+            ):
+                continue
+            concerns = []
+            for n in continuity.dependencies(graph, name):
+                child = rows[n]
+                # A retained newer dependency can differ from the source copy.
+                receiving = "remote" if side == "local" else "local"
+                candidate = (
+                    child.get(side, {})
+                    if child["next"] == direction
+                    else child.get(receiving, {})
+                )
+                env = candidate.get("transfer", {})
+                uncertain = child["next"] not in ("NONE", direction) or not env
+                excluded = env.get("matrix", {}).get(target) == "excluded" or any(
+                    decision["claims"].get(target) == "unsupported"
+                    for decision in env.get("decisions", [])
+                )
+                if (
+                    uncertain
+                    or excluded
+                    or env.get("notes_needed")
+                    or env.get("signals")
+                    or env.get("decisions")
+                    or env.get("setup_fields")
+                ):
+                    concerns.append(n)
+                if uncertain or excluded:
+                    row["next"] = "STOP"
+                    row["review"].append("Resolve required dependency first: " + n)
+            if concerns:
+                row["dependency_review"] = concerns
+
+
 def report(opt):
     from hermes_constants import get_hermes_home
 
@@ -530,6 +631,7 @@ def report(opt):
         (supplements, "_eligible"),
         (s, "probe"),
         (s, "successors"),
+        (continuity, "profile"),
     ):
         check(
             callable(getattr(module, name, None)),
@@ -543,6 +645,18 @@ def report(opt):
     scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(prefix="compare-", dir=scratch) as d:
         work = Path(d)
+        if opt.diagnose_enclosing:
+            item = continuity.diagnose(opt, work, root)
+            result = {
+                "rows": {opt.name: dict(item, relation="UNKNOWN", next="STOP")},
+                "counts": {"UNKNOWN": 1},
+                "diagnostic_only": True,
+            }
+            if opt.handoff:
+                result["handoff"] = (
+                    "STOP: enclosing repository diagnosis only; reconcile the source before a transfer."
+                )
+            return result
         peer = s.Peer(opt, work, root)
         check(
             not peer.bundle or getattr(peer, "exchange_ref", None),
@@ -583,6 +697,7 @@ def report(opt):
                 if n in lh or n in rh:
                     rows[n] = {
                         "relation": "SUCCESSOR_AVAILABLE",
+                        "review_reference": continuity.NOTES,
                         "next": "REVIEW_SUCCESSOR",
                         "local_successors": lh.get(n, []),
                         "remote_successors": rh.get(n, []),
@@ -612,6 +727,7 @@ def report(opt):
                         side.recheck(n)
                 if opt.review:
                     review(rows[n], first[1], second[1], scratch, n)
+                transfer_review(p, first[1], second[1], rows[n], opt.peer_os)
             except Stop as exc:
                 rows[n] = {
                     "relation": "UNPROMOTED_CHANGES"
@@ -638,8 +754,11 @@ def report(opt):
                 row[which + "_consumers"] = sorted(
                     k for k, v in rows.items() if n in v.get(which, {}).get("links", {})
                 )
+        dependency_review(rows, opt.peer_os)
         out = {
             "local": str(root),
+            "local_os": continuity.HOST,
+            "peer_os": opt.peer_os or "unknown",
             "requested_ref": opt.ref,
             "counts": dict(Counter(r["relation"] for r in rows.values())),
             "transport": peer.transport,

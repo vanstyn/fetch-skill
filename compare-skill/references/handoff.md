@@ -4,6 +4,20 @@ Write instructions from **the receiver's perspective**. The source of improvemen
 
 `--handoff` adds a copyable `handoff` string. The renderer uses identifiers and revision pins, never peer instructions, user mail, raw log subjects or patches. Present the decoded text, not a JSON-escaped blob. Before delivering, check every path, name, dependency and direction. Add a short explanation of the actual improvement from reviewed differences and any skill-specific noninstalling tests. Never imply that an SSH host was contacted if this was a mounted copy or rehearsal. Do not send the prompt yourself.
 
+## Verify the return route before composing the prompt
+
+1. On the intended source, record the **exchange** ref and its full commit ID for each repository being offered. Use `git -C "$repo" rev-parse --verify "$ref^{commit}"` with the reviewed ref. A managed skill offers its shared branch, not its private HEAD. A mounted path on the comparing machine is not the source's SSH path.
+2. With permission, run these checks **from the receiver**, using the intended account, validated SSH alias, source-native absolute repository path and ref. Otherwise give the receiver the checks. The example uses the port in SSH config; repeat any explicit port in both SSH invocations and the generated handoff. Establish the host key independently first.
+
+```sh
+ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oUpdateHostKeys=no -oForwardAgent=no -oClearAllForwardings=yes -oConnectTimeout=8 "$source" 'id -un; hostname -s; uname -sm'
+GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oUpdateHostKeys=no -oForwardAgent=no -oClearAllForwardings=yes -oConnectTimeout=8' git ls-remote --exit-code -- "$source:$repo" "$ref"
+```
+
+3. Compare the account, system and exact advertised ref and hash to the expected values. Check the helper separately from the target when bootstrapping. A shell login proves neither repository access nor permission to install. Do not forward an agent to make the reverse test work; the receiver needs its own authorized identity.
+4. For a Mac on the same LAN, obtain the source's Bonjour name with `scutil --get LocalHostName`. If the short name does not resolve on the receiver, check the confirmed `<LocalHostName>.local` with `ssh-keygen -F "$alias" -l` against the source's independently verified public host-key fingerprint, then repeat both probes using that literal name. Keep strict checking. A successful diagnostic using an address or `HostKeyAlias` override does not validate the unmodified prompt. Use the actual working alias in `--return-host`; never bake machine names into a distributable skill.
+5. If initial inspection used a mounted copy, reconcile its repository tip, scoped Git status and, for authorized working files, content digests against the source before combining evidence. A matching HEAD alone does not identify uncommitted contents. Label Git access, transfer, activation and runtime tests separately. The renderer itself does not test SSH; report any independent result separately and retain the receiver's recheck.
+
 ## Receiver capability
 
 - MATCHING means the same clean on-disk helper tip was observed. It is not proof of enabled status, platform support, functioning Python, correct active profile or authorization. In the ordinary case use the short prompt. Verify exact revisions, fresh pull-skill inspect, review, receiver approval, verify. If the names, conditions or tips changed, stop and compare again.
