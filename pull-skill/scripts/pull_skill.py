@@ -1,0 +1,610 @@
+"""Pinned inspection and receiver-only publication. See SKILL.md before use."""
+
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import sys
+import tempfile
+import uuid
+from collections import deque
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import engine as e
+import policy
+from engine import Stop, check, digest, fingerprint, git, inventory, oid, text
+from sources import Peer, catalog, name_ok, parsed_header, probe, successors
+
+
+def token(obj):
+    return digest(json.dumps(obj, sort_keys=True, ensure_ascii=True).encode())
+
+
+def stamp(path):
+    if not path.exists():
+        return None
+    files = []
+
+    def fail(err):
+        raise err
+
+    for d, dirs, names in os.walk(path, onerror=fail):
+        for n in sorted(dirs + names):
+            p = Path(d) / n
+            check(
+                not p.is_symlink() and (p.is_dir() or p.is_file()),
+                "unsupported local link or special file",
+            )
+            st = p.stat()
+            files.append(
+                (
+                    str(p.relative_to(path)),
+                    st.st_mode,
+                    digest(p.read_bytes()) if p.is_file() else "",
+                )
+            )
+    return token(sorted(files))
+
+
+def destination(root, rel):
+    d = root / rel
+    check(
+        not d.is_symlink() and not d.parent.is_symlink() and d.resolve() == d,
+        "linked destination",
+    )
+    check(
+        d.parent in (root, root / rel.split("/")[0])
+        and (d.parent == root or not (d.parent / "SKILL.md").exists()),
+        "overlapping skills",
+    )
+    return d
+
+
+def prepare(ctx, n, row):
+    peer, root, work, local = ctx
+    rel = local.get(n, peer.items[n])
+    d = destination(root, rel)
+    p = work / n
+    check(not d.exists() or n in local, "destination occupied; inspect before adopting")
+    check(not (d.parent / ".git").exists(), "category belongs to a repository")
+    row.update(path=rel, before=stamp(d))
+    opt = peer.opt
+    old_plain = None
+    ignored = {}
+    if not peer.ssh and not peer.bundle:
+        source = (peer.root / peer.items[n]).resolve()
+        check(
+            source != d and source not in d.parents and d not in source.parents,
+            "source/destination overlap",
+        )
+    policy.receiver_guard(n, d, root, row)
+    if d.exists():
+        status = probe(d, allow_dirty=n in opt.commit_local)
+        if status[0] == "plain":
+            check(n in opt.adopt, "unversioned receiver: inspect and explicitly adopt")
+            old_plain = inventory(d, False)
+            policy.inspect_files(old_plain)
+            e.init(p)
+        else:
+            check(
+                not (d / ".git/worktrees").exists(),
+                "linked Git worktrees require manual transfer",
+            )
+            check(
+                not (d / ".git/objects/info/alternates").exists(),
+                "non-independent checkout",
+            )
+            shutil.copytree(d, p, symlinks=True)
+            ignored = {
+                f: (p / f).read_bytes()
+                for f in text(
+                    p, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"
+                ).split("\0")
+                if f
+            }
+            check(stamp(p) == row["before"], "local changed during staging")
+            if status[0] == "dirty":
+                policy.inspect_files(inventory(p, False))
+                changes = text(
+                    p, "status", "--porcelain=v1", "--untracked-files=all"
+                ).splitlines()
+                check(
+                    not any(
+                        line[0] != " " and line[1] != " " and not line.startswith("??")
+                        for line in changes
+                    ),
+                    "partial staging or rename: preserve manually",
+                )
+                row["preserve"] = changes
+                git(p, "add", "--all", "--", ".")
+                e.save(
+                    p,
+                    "Preserve explicitly reviewed local skill changes before peer pull",
+                )
+            probe(p)
+    else:
+        e.init(p)
+    row["local"] = oid(d) if d.exists() and old_plain is None else None
+    branched = bool(oid(p, "refs/heads/pull-skill/shared"))
+    if branched:
+        git(p, "checkout", "-q", "pull-skill/shared")
+    if old_plain is not None:
+        previous = policy.contract(old_plain, n)
+    else:
+        previous = policy.contract(e.tree_files(p, "HEAD"), n) if oid(p) else {}
+    tip, files, why = peer.acquire(n, p)
+    row["source"] = tip or fingerprint(files)
+    if peer.bundle:
+        row["source_revision"] = peer.rev
+    if tip:
+        policy.history(p, tip)
+        files = e.tree_files(p, tip)
+    policy.inspect_files(files)
+    check(
+        parsed_header(files)[0]["name"] == n, "directory and declared skill name differ"
+    )
+    row["links"] = policy.links(files)
+    incoming = dict(row["links"])
+    if old_plain is not None:
+        same = old_plain == files
+        if not same and tip:
+            bases = text(
+                p,
+                "log",
+                "--fixed-strings",
+                "--grep=Pull-Skill-Snapshot:",
+                "--format=%H",
+                tip,
+            ).splitlines()
+            same = any(e.tree_files(p, k) == old_plain for k in bases[:100])
+        check(
+            same, "no exact baseline for local content; preserve and reconcile manually"
+        )
+        row["adoption"] = "verified matching snapshot"
+    if tip:
+        action = e.integrate(p, tip)
+    else:
+        snapshot_id = digest((peer.key + "/" + peer.items[n]).encode())
+        first_snapshot = not oid(p, "refs/pull-skill/snapshots/" + snapshot_id)
+        action, tip = e.import_snapshot(p, files, snapshot_id, why)
+        # Matching HEAD still creates a ref needed for the next snapshot.
+        if first_snapshot and action == "IDENTICAL" and not row.get("preserve"):
+            action = "BASELINED"
+    if row.get("preserve") and action in ("LOCAL_AHEAD", "IDENTICAL"):
+        action = "PRESERVED"
+    row["behind"] = action == "FAST_FORWARD"
+    proposed = policy.contract(e.tree_files(p, "HEAD"), n)
+    incoming_contract = policy.contract(files, n)
+    if (
+        incoming_contract
+        and proposed
+        and incoming_contract["contract_revision"] == proposed["contract_revision"]
+    ):
+        check(incoming_contract == proposed, "contract conflict: same version differs")
+    policy.migration(previous, proposed, row)
+    if policy.adapt(p, n, row, opt, branched):
+        action = "ADAPTED"
+    check(e.ancestor(p, tip, "HEAD"), "lost incoming history")
+    git(p, "fsck", "--full", "--no-dangling")
+    probe(p)
+    candidate = e.tree_files(p, "HEAD")
+    for key, contents in ignored.items():
+        check(
+            key not in candidate
+            and (p / key).is_file()
+            and (p / key).read_bytes() == contents,
+            "ignored path collision; preserve locally",
+        )
+    check(
+        not any(
+            Path(key).suffix.lower() in (".py", ".so", ".js", ".sh", ".pyd", ".dylib")
+            or (p / key).stat().st_mode & 0o111
+            for key in ignored
+        ),
+        "ignored local executable or module; reconcile first",
+    )
+    policy.assess(candidate, n, work, row, opt.personal_peer)
+    for dep, reltype in incoming.items():
+        row["links"].setdefault(dep, reltype)
+    row.update(
+        action=action,
+        tree=text(p, "rev-parse", "HEAD^{tree}"),
+        content_equal=text(p, "rev-parse", tip + "^{tree}")
+        == text(p, "rev-parse", "HEAD^{tree}"),
+    )
+
+
+def plan(ctx, opt):
+    peer, root, _work, local = ctx
+    hints = successors(peer)
+    rows = {}
+    reverse = {}
+    unreadable = []
+    for key, path in local.items():
+        try:
+            skill = destination(root, path)
+            md = skill / "SKILL.md"
+            check(not md.is_symlink(), "linked descriptor")
+            for dep in policy.links({"SKILL.md": (False, md.read_bytes())}):
+                reverse.setdefault(dep, []).append(key)
+        except (Stop, ValueError, AttributeError, TypeError, KeyError, OSError):
+            unreadable.append(key)
+    todo = sorted(set(peer.items) | set(hints)) if opt.all else [name_ok(opt.name)]
+    while todo:
+        n = todo.pop(0)
+        if n in rows:
+            continue
+        row = rows[n] = {"consumers": sorted(reverse.get(n, []))}
+        if n in hints:
+            row.update(
+                action="SUCCESSOR_AVAILABLE",
+                successors=hints[n],
+                original_present=n in peer.items,
+            )
+            continue
+        if n not in peer.items:
+            row.update(action="UNAVAILABLE", local_present=n in local)
+            continue
+        try:
+            prepare(ctx, n, row)
+        except Stop as exc:
+            row.update(action="BLOCKED", reason=str(exc))
+        except (
+            OSError,
+            KeyError,
+            ValueError,
+            AttributeError,
+            TypeError,
+            RecursionError,
+        ) as exc:
+            row.update(
+                action="BLOCKED", reason="invalid metadata or IO: " + type(exc).__name__
+            )
+        todo.extend(sorted(row.get("links", {})))
+        if row["action"] == "BLOCKED":
+            row["recommendation"] = (
+                "SKIP; review reasons before adaptation or new implementation"
+            )
+        row["review_required"] = bool(
+            row.get("findings")
+            or row.get("setup_review")
+            or row.get("owner")
+            or row.get("scan") not in (None, "safe")
+            or row.get("contract")
+        )
+    # No similarity score: different names, counts and new skills are not evidence of harm.
+    collisions = [
+        n
+        for n, r in rows.items()
+        if n in local
+        and r.get("reason", "").startswith(
+            ("unrelated histories", "locked by user", "contract conflict")
+        )
+    ]
+    serious = (
+        opt.all
+        and len(collisions) >= 2
+        and 2 * len(collisions) >= len(set(local) & set(peer.items))
+    )
+    result = {
+        "source_id": peer.key,
+        "trust": "personal" if opt.personal_peer else "community",
+        "transport": peer.transport,
+        "target": str(root),
+        "rows": rows,
+        "root": "*" if opt.all else opt.name,
+        "unreadable_local": sorted(unreadable),
+        "collisions": sorted(collisions),
+        "advice": "ADVISE_AGAINST_BLANKET_TRANSFER" if serious else "REVIEW_SELECTION",
+    }
+    result["id"] = token(result)
+    return result
+
+
+def selection(report, opt):
+    check(opt.approve == report["id"], "plan changed or not approved; inspect again")
+    rows = report["rows"]
+    selected = sorted(set(opt.select.split(",")))
+    check(
+        selected
+        and all(
+            n in rows
+            and rows[n]["action"]
+            not in ("BLOCKED", "SUCCESSOR_AVAILABLE", "UNAVAILABLE")
+            for n in selected
+        ),
+        "invalid or blocked selection",
+    )
+    check(
+        opt.all or opt.name in selected,
+        "include requested root, or re-inspect by the desired name",
+    )
+    for n in selected:
+        row = rows[n]
+        check(
+            not row["review_required"] or n in opt.confirm,
+            "review bindings/owner/scan and explicitly confirm " + n,
+        )
+    # Retaining an identical dependency still requires its own dependencies.
+    # Visit each satisfied node once, but report every unsatisfied edge.
+    skipped = []
+    pending = deque(selected)
+    seen = set(selected)
+    while pending:
+        n = pending.popleft()
+        for dep, kind in rows[n].get("links", {}).items():
+            if dep in seen or (
+                kind in ("optional", "related") and not rows[dep].get("behind")
+            ):
+                continue
+            if rows[dep]["action"] == "IDENTICAL":
+                seen.add(dep)
+                pending.append(dep)
+            else:
+                skipped.append((n, dep, kind))
+    check(
+        not skipped or opt.accept_skips,
+        "unresolved or older dependencies; review before --accept-skips",
+    )
+    report["skipped_requirements"] = skipped
+    return selected
+
+
+def store(path, data):
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf8") as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(path)
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def publish(ctx, opt, report, state):
+    from agent.skill_utils import iter_skill_index_files
+    from tools.skill_manager_tool import _skill_mutation_locks
+
+    peer, root, work, local = ctx
+    selected = selection(report, opt)
+    rows = report["rows"]
+    base = state / "transactions"
+    check(
+        not base.is_symlink() and not (state / "lock").is_symlink(),
+        "linked transaction state",
+    )
+    base.mkdir(exist_ok=True)
+    with (state / "lock").open("a") as lock, _skill_mutation_locks(selected):
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for f in base.glob("*/journal.json"):
+            check(
+                json.loads(f.read_text())["status"] in ("COMMITTED", "ROLLED_BACK"),
+                "pending recovery; inspect " + str(f),
+            )
+        check(catalog(root) == local, "catalog changed; inspect again")
+        backup = base / uuid.uuid4().hex
+        steps = []
+        for n in selected:
+            row = rows[n]
+            d = destination(root, row["path"])
+            policy.receiver_guard(n, d, root, row)
+            check(row["before"] == stamp(d), "concurrent edit; inspect again")
+            check(
+                not any(
+                    other in d.parents or d in other.parents for _, other, _ in steps
+                ),
+                "overlapping destinations",
+            )
+            check(
+                (d if d.exists() else d.parent if d.parent.exists() else root)
+                .stat()
+                .st_dev
+                == state.stat().st_dev,
+                "cross-device install is not recoverable",
+            )
+            peer.recheck(n)
+            if row["action"] not in ("IDENTICAL", "LOCAL_AHEAD"):
+                steps.append((n, d, stamp(work / n)))
+            row["candidate"] = oid(work / n)
+        backup.mkdir()
+        originals = backup / "original"
+        displaced_root = backup / "displaced"
+        originals.mkdir()
+        displaced_root.mkdir()
+        log = backup / "journal.json"
+        report.update(selected=selected, transaction=str(backup), status="PREPARED")
+        for n, _, after in steps:
+            rows[n]["after"] = after
+        store(log, report)
+        attempted = []
+        try:
+            for n, d, after in steps:
+                d.parent.mkdir(parents=True, exist_ok=True)
+                check(
+                    destination(root, rows[n]["path"]) == d
+                    and stamp(d) == rows[n]["before"],
+                    "concurrent edit",
+                )
+                policy.receiver_guard(n, d, root, rows[n])
+                # A rename can take effect even if interrupted before it returns.
+                attempted.append((n, d, after))
+                if rows[n]["before"] is not None:
+                    d.rename(originals / n)
+                check(
+                    stamp(originals / n) == rows[n]["before"],
+                    "backup changed, keep for review",
+                )
+                check(
+                    not d.exists() and not d.is_symlink(),
+                    "destination occupied during publish",
+                )
+                (work / n).rename(d)
+            discovered = {
+                md.resolve() for md in iter_skill_index_files(root, "SKILL.md")
+            }
+            for n in selected:
+                row = rows[n]
+                d = destination(root, row["path"])
+                probe(d)
+                check(
+                    (d / "SKILL.md") in discovered,
+                    "Hermes cannot discover installed path",
+                )
+                check(
+                    oid(d) == row["candidate"]
+                    and text(d, "rev-parse", "HEAD^{tree}") == row["tree"],
+                    "installed revision changed",
+                )
+                git(d, "fsck", "--full", "--no-dangling")
+                row.update(installed=oid(d), discovered=True)
+            for n, d, after in attempted:
+                check(stamp(d) == after, "concurrent edit on new installation")
+            report["status"] = "COMMITTED"
+            store(log, report)
+        except BaseException as exc:
+            # Never overwrite an editor's newer work, even to "roll back" a batch.
+            status = "ROLLED_BACK"
+            for n, d, after in reversed(attempted):
+                try:
+                    before = rows[n]["before"]
+                    original = originals / n
+                    displaced = displaced_root / n
+                    check(
+                        destination(root, rows[n]["path"]) == d
+                        and not original.is_symlink(),
+                        "changed recovery path",
+                    )
+                    current, saved = stamp(d), stamp(original)
+                    if saved is None and current == before:
+                        continue  # Interrupted before moving anything.
+                    check(saved == before, "changed or missing backup")
+                    if current is not None:
+                        check(
+                            current == after and not (work / n).exists(), "newer edits"
+                        )
+                        check(
+                            not displaced.exists() and not displaced.is_symlink(),
+                            "occupied recovery path",
+                        )
+                        d.rename(displaced)
+                        check(stamp(displaced) == after, "candidate changed")
+                    if before is not None:
+                        check(not d.exists() and not d.is_symlink(), "newer edits")
+                        original.rename(d)
+                    check(
+                        not d.is_symlink() and stamp(d) == before, "failed restoration"
+                    )
+                except BaseException:  # noqa: BLE001 - preserve every backup even if interrupted twice
+                    status = "RECOVERY_REQUIRED"
+            report.update(
+                status=status,
+                failure=str(exc) if isinstance(exc, Stop) else type(exc).__name__,
+            )
+            store(log, report)
+            raise Stop(status + ": " + report["failure"] + "; see " + str(log)) from exc
+    return report
+
+
+def parser():
+    ap = argparse.ArgumentParser(allow_abbrev=False)
+    ap.add_argument("op", choices=["inspect", "pull"])
+    ap.add_argument("name", nargs="?")
+    ap.add_argument("--all", action="store_true")
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--source")
+    source.add_argument("--host")
+    ap.add_argument("--hermes-home", default="~/.hermes")
+    ap.add_argument("--user")
+    ap.add_argument("--port", type=int)
+    ap.add_argument("--ref", "--branch", default="HEAD")
+    ap.add_argument("--subdir")
+    ap.add_argument("--allow-http", action="store_true")
+    ap.add_argument(
+        "--personal-peer",
+        action="store_true",
+        help="only with explicit owner trust for this local/SSH peer",
+    )
+    ap.add_argument("--adopt", action="append", default=[])
+    ap.add_argument("--commit-local", action="append", default=[])
+    ap.add_argument("--adapt", action="append", default=[])
+    ap.add_argument("--confirm", action="append", default=[])
+    ap.add_argument("--accept-skips", action="store_true")
+    ap.add_argument("--approve")
+    ap.add_argument("--select", default="")
+    review = ap.add_mutually_exclusive_group()
+    review.add_argument("--review", action="store_true")
+    review.add_argument("--work-copy", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    return ap
+
+
+def main():
+    os.umask(0o077)
+    opt = parser().parse_args()
+    check(bool(opt.name) != opt.all, "supply one skill or --all")
+    from hermes_constants import get_hermes_home
+
+    home = Path(get_hermes_home()).resolve(strict=True)
+    root = home / "skills"
+    state = home / "pull-skill"
+    check(
+        root.is_dir() and not root.is_symlink() and not state.is_symlink(),
+        "check active profile skill root",
+    )
+    state.mkdir(mode=0o700, exist_ok=True)
+    check(
+        state.stat().st_uid == os.getuid() and state.stat().st_mode & 0o077 == 0,
+        "private owner-only state directory required",
+    )
+    check(
+        not any((p / ".git").exists() for p in (root, *root.parents)),
+        "skills root inside enclosing repository; no nested writes",
+    )
+    with tempfile.TemporaryDirectory(dir=state, prefix="plan-") as tmp:
+        work = Path(tmp)
+        peer = Peer(opt, work, root)
+        check(
+            not (opt.personal_peer and peer.bundle),
+            "personal-peer trust is not for Git-only sources",
+        )
+        ctx = peer, root, work, catalog(root)
+        report = plan(ctx, opt)
+        if opt.review or opt.work_copy:
+            check(opt.op == "inspect", "--review is inspection only")
+            out = Path(tempfile.mkdtemp(prefix="review-", dir=state))
+            for n, row in report["rows"].items():
+                if row.get("tree"):
+                    if opt.work_copy:
+                        if row.get("mode") in ("adapted", "pseudo-portable"):
+                            continue
+                        e.init(out / n)
+                        t = e.fetch(out / n, str(work / n), "HEAD", oid(work / n))
+                        e.integrate(out / n, t)
+                        check(
+                            text(out / n, "rev-parse", "HEAD^{tree}") == row["tree"],
+                            "review tree mismatch",
+                        )
+                    else:
+                        (out / n).mkdir()
+                        e.materialize(out / n, e.tree_files(work / n, "HEAD"))
+            report["review"] = str(out)
+        if opt.op == "pull" and not opt.dry_run:
+            publish(ctx, opt, report, state)
+        print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Stop, OSError, ValueError, KeyError) as exc:
+        print(
+            json.dumps(
+                {"error": str(exc) if isinstance(exc, Stop) else type(exc).__name__}
+            )
+        )
+        sys.exit(2)
