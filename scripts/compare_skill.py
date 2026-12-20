@@ -15,12 +15,7 @@ from types import SimpleNamespace
 
 # The adapter is local. Never import code from the catalog being compared.
 HERE = Path(__file__).resolve().parent
-HELPER = HERE.parent.parent / "pull-skill"
-if HELPER.is_symlink() or not (HELPER / "scripts/provision.py").is_file():
-    raise SystemExit(
-        "Need a reviewed pull-skill >= 0.0.6 beside compare-skill. No remote code loaded."
-    )
-sys.path[:0] = [str(HERE), str(HELPER / "scripts")]
+sys.path.insert(0, str(HERE))
 import continuity
 import engine as e
 import policy
@@ -123,7 +118,8 @@ def snapshot(peer, n, p, *, ref="HEAD"):
             "peer changed; repeat",
         )
         url = peer.host + ":" + str(path) if peer.ssh else str(path)
-        tip = e.fetch(p, url, "HEAD", dirty_tip(peer, n), ssh=peer.sshcmd)
+        pin = dirty_tip(peer, n)
+        tip = e.fetch(p, url, pin, pin, ssh=peer.sshcmd)
         dirty = True
         check(dirty_tip(peer, n) == tip, "moving peer")
     side["state"] = (
@@ -347,7 +343,7 @@ def assess(p, n, left, right, row, work):
             else {}
         )
         receiver = b if going else a
-        # pull-skill cannot review a Git-only source or a managed destination,
+        # The transfer engine cannot review a Git-only source or a managed destination,
         # even when a native adaptation currently has identical shared/local tips.
         if approved and (
             (side["state"] != "CLEAN" and not (side["state"] == "DIRTY" and not going))
@@ -433,7 +429,7 @@ def assess(p, n, left, right, row, work):
 
 
 def capability(here, peer, p):
-    n = "pull-skill"
+    n = "fetch-skill"
     if peer.bundle or peer.single:
         return {"status": "PROFILE_UNVERIFIED"}
     if n not in here.items:
@@ -441,7 +437,7 @@ def capability(here, peer, p):
     if n not in peer.items and peer.ssh and peer.opt.source:
         return {"status": "PROFILE_UNVERIFIED"}
     try:
-        # An unrelated plain companion is outside a named comparison's scope.
+        # A plain helper outside the named graph must not be read.
         # Probe both checkouts before acquiring either package.
         probes = []
         for library in here, peer:
@@ -465,6 +461,15 @@ def capability(here, peer, p):
                 k in A
                 for k in (
                     "scripts/launch.py",
+                    "scripts/compare_skill.py",
+                    "scripts/pull_skill.py",
+                    "scripts/engine.py",
+                    "scripts/reconcile.py",
+                    "scripts/handoff.py",
+                    "scripts/provision.py",
+                    "scripts/enclosed.py",
+                    "scripts/continuity.py",
+                    "scripts/policy.py",
                     "scripts/sources.py",
                     "scripts/supplements.py",
                 )
@@ -592,7 +597,7 @@ def transfer_review(p, left, right, row, peer_os):
         row["blockers"].append("declared platform excludes receiver: " + receiver)
         row["next"] = "STOP"
     if outgoing and receiver == "windows":
-        row["blockers"].append("native Windows is not a supported pull-skill runtime")
+        row["blockers"].append("native Windows is not a supported fetch-skill runtime")
         row["next"] = "STOP"
     if receiver and any(
         v["claims"].get(receiver) == "unsupported" for v in history.values()
@@ -709,7 +714,7 @@ def local_work(row, name):
     if row.get("baseline_review"):
         flags += ["--review-baseline", name]
     row["local_work"] = (
-        "With authority for both histories and prior trust where required: inspect the named skill via pull-skill with "
+        "With authority for both histories and prior trust where required: inspect the named skill via fetch-skill with "
         + " ".join(flags)
         + (
             ". Review both deltas, resolve and test here, then --resolved."
@@ -735,7 +740,7 @@ def report(opt):
     ):
         check(
             callable(getattr(module, name, None)),
-            f"incompatible pull-skill: missing {module.__name__}.{name}",
+            f"incompatible fetch-skill: missing {module.__name__}.{name}",
         )
     home = Path(get_hermes_home()).resolve(strict=True)
     root = home / "skills"
@@ -760,7 +765,7 @@ def report(opt):
         peer = s.Peer(opt, work, root)
         check(
             not peer.bundle or getattr(peer, "exchange_ref", None),
-            "incompatible pull-skill: missing Git-only exchange_ref",
+            "incompatible fetch-skill: missing Git-only exchange_ref",
         )
         here = s.Peer(
             SimpleNamespace(

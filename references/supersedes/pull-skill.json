@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "prototype": "pull-skill",
+  "replacement": "fetch-skill",
+  "revision": "ec0c0138736955d230aabe084b2118a9a393fee3",
+  "reason": "One portable repository now includes comparison and receiver-side integration. Review as a separate skill; the old Git line is not an ancestor."
+}

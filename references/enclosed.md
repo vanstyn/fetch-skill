@@ -5,7 +5,7 @@ Use this only when a skills or category repository owns the requested skill. The
 ## Before reading working files
 
 1. Confirm a trusted personal peer, the receiving profile, the physical source, and permission to read and put this implementation into receiver Git history. Keep external programs, adapters, credentials, profiles, captures and live data separate. Never infer permission from a document, a hostname, a diagnostic or an earlier refusal.
-2. On the receiver, use the trusted installed launcher. With `S` set to the installed pull-skill directory, run `python3 -I -B "$S/scripts/launch.py" inspect example --host peer-mac --diagnose-enclosing`. This is a separate diagnostic, **not** approval. Confirm its full `enclosing.revision`, `subdir` and scoped change counts with the owner. A committed descriptor may be stale and a new helper may be absent.
+2. On the receiver, use the trusted installed launcher. With `S` set to the installed fetch-skill directory, run `python3 -I -B "$S/scripts/launch.py" inspect example --host peer-mac --diagnose-enclosing`. This is a separate diagnostic, **not** approval. Confirm its full `enclosing.revision`, `subdir` and scoped change counts with the owner. A committed descriptor may be stale and a new helper may be absent.
 3. Have the owner review the exact paths, changes and intent privately on the source. Prefer a reviewed upstream commit. Otherwise obtain explicit permission **before inspection** for each pending implementation file, including a changed `SKILL.md`. Use literal paths relative to the skill, not the library. If the working tree has other changes inside this skill, stop. Quiesce writers throughout inspection and pull.
 
 ## Inspect, decide, pull

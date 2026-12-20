@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "prototype": "compare-skill",
+  "replacement": "fetch-skill",
+  "revision": "86209fc25805437b2c8f525e98d6747b3c352875",
+  "reason": "Use read-only comparison inside fetch-skill. A separate sibling transfer skill and matched pair of versions are no longer required."
+}

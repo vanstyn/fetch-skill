@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-HELPER = SCRIPTS.parent.parent / "pull-skill"
+HELPER = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
 
@@ -196,7 +196,7 @@ class Compare(unittest.TestCase):
         git(self.b, "checkout", "-q", "main")
         other = self.make(self.B / "other")
         helper = self.helper(self.A)
-        git(self.B, "clone", "-q", "--no-local", str(helper), "pull-skill")
+        git(self.B, "clone", "-q", "--no-local", str(helper), "fetch-skill")
         report = self.call("sample", "--ref", "refs/heads/candidate")
         row = report["rows"]["sample"]
         self.assertEqual(row["remote"]["tip"], selected)
@@ -269,7 +269,7 @@ class Compare(unittest.TestCase):
             patch.object(c.policy, "sensitive_path", None),
             patch.object(c.s, "Peer", wraps=c.s.Peer) as peer,
         ):
-            with self.assertRaisesRegex(c.Stop, "pull-skill.*sensitive_path"):
+            with self.assertRaisesRegex(c.Stop, "fetch-skill.*sensitive_path"):
                 self.named_report()
             peer.assert_not_called()
 
@@ -316,19 +316,21 @@ class Compare(unittest.TestCase):
 
     def test_helper_capability_uses_installed_head_not_requested_ref(self):
         helper = self.helper(self.A)
-        receiver = self.B / "pull-skill"
+        receiver = self.B / "fetch-skill"
         git(self.B, "clone", "-q", "--no-local", str(helper), str(receiver))
         git(receiver, "branch", "candidate")
         (receiver / "new").write_text("receiver revision")
         installed = commit(receiver)
-        report = self.call("pull-skill", "--ref", "candidate")
-        self.assertEqual(report["rows"]["pull-skill"]["remote"]["installed"], installed)
+        report = self.call("fetch-skill", "--ref", "candidate")
+        self.assertEqual(
+            report["rows"]["fetch-skill"]["remote"]["installed"], installed
+        )
         self.assertNotEqual(report["helper"]["status"], "MATCHING")
         self.assertEqual(report["helper"]["receiver"], installed)
 
     def test_helper_capability_rejects_private_overlay(self):
         helper = self.helper(self.A)
-        receiver = self.B / "pull-skill"
+        receiver = self.B / "fetch-skill"
         git(self.B, "clone", "-q", "--no-local", str(helper), str(receiver))
         git(receiver, "branch", "pull-skill/shared")
         git(receiver, "checkout", "-qb", "pull-skill/local")
@@ -342,7 +344,7 @@ class Compare(unittest.TestCase):
 
     def helper(self, root):
         # A committed fixture with the exact helper sources and no live Git config.
-        dest = root / "software-development/pull-skill"
+        dest = root / "software-development/fetch-skill"
         dest.mkdir(parents=True)
         for f in ("SKILL.md", "references", "scripts"):
             src = HELPER / f
@@ -394,11 +396,11 @@ class Compare(unittest.TestCase):
         self.assertNotIn("--approve ", prompt)
         self.assertNotIn("git push", prompt)
         self.assertFalse((self.B / "software-development").exists())
-        git(self.B, "clone", "-q", "--no-local", str(helper), "pull-skill")
+        git(self.B, "clone", "-q", "--no-local", str(helper), "fetch-skill")
         result = self.call(*args)
         self.assertEqual(result["helper"]["status"], "MATCHING")
         self.assertNotIn("git fetch", result["handoff"])
-        (self.B / "pull-skill/new").write_text("change")
+        (self.B / "fetch-skill/new").write_text("change")
         self.assertNotIn("git fetch", self.call(*args)["handoff"])
         self.call("sample", "--handoff", "--return-host", "a;echo bad", fail=True)
 
@@ -420,15 +422,15 @@ class Compare(unittest.TestCase):
 
     def test_bootstrap_requires_a_requested_update(self):
         self.helper(self.A)
-        self.require("pull-skill")
+        self.require("fetch-skill")
         (self.a / "dirty").touch()
         args = ("--handoff", "--return-host", "peer")
         report = self.call("sample", *args)
         self.assertEqual(report["rows"]["sample"]["next"], "STOP")
-        self.assertEqual(report["rows"]["pull-skill"]["next"], "REMOTE_PULL")
+        self.assertEqual(report["rows"]["fetch-skill"]["next"], "REMOTE_PULL")
         self.assertTrue(report["handoff"].startswith("STOP"))
         self.assertNotIn("git fetch", report["handoff"])
-        direct = self.call("pull-skill", *args)["handoff"]
+        direct = self.call("fetch-skill", *args)["handoff"]
         self.assertIn("STAGE 1", direct)
         self.assertNotIn("STAGE 2", direct)
 
@@ -439,7 +441,7 @@ class Compare(unittest.TestCase):
         self.make(self.A / "safe")
         report = self.call("--all", "--handoff", "--return-host", "peer")
         self.assertEqual(report["rows"]["safe"]["next"], "REMOTE_PULL")
-        self.assertEqual(report["rows"]["pull-skill"]["next"], "STOP")
+        self.assertEqual(report["rows"]["fetch-skill"]["next"], "STOP")
         self.assertTrue(report["handoff"].startswith("STOP"))
         self.assertNotIn("git fetch", report["handoff"])
 
@@ -458,7 +460,7 @@ class Compare(unittest.TestCase):
         import compare_skill as c
 
         helper = self.helper(self.A)
-        git(self.B, "clone", "-q", "--no-local", str(helper), "pull-skill")
+        git(self.B, "clone", "-q", "--no-local", str(helper), "fetch-skill")
         path = "tests/example.py"
         fixture = ("-----BEGIN " + "PRIVATE KEY-----").encode()
         (self.a / "tests").mkdir()
@@ -504,7 +506,7 @@ class Compare(unittest.TestCase):
         result = {
             "peer_library": str(self.B),
             "transport": "ssh",
-            "helper": {"status": "BOOTSTRAP", "tip": "a" * 40, "path": "pull-skill"},
+            "helper": {"status": "BOOTSTRAP", "tip": "a" * 40, "path": "fetch-skill"},
             "rows": {
                 "sample": {
                     "next": "REMOTE_PULL",

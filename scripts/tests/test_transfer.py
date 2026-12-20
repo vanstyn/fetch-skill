@@ -626,7 +626,7 @@ with patch.object(Path,'rename',inject):runpy.run_path(script,run_name='__main__
         # Read only this skill's distributable files; never copy its live Git admin or profile.
         import shutil
 
-        src = self.A / "skills" / "pull-skill"
+        src = self.A / "skills" / "fetch-skill"
         src.mkdir()
         for name in ("SKILL.md", "scripts", "references"):
             item = SCRIPTS.parent / name
@@ -640,10 +640,10 @@ with patch.object(Path,'rename',inject):runpy.run_path(script,run_name='__main__
                 shutil.copyfile(item, src / name)
         git(src, "init", "-q", "-b", "main")
         tip = commit(src)
-        options = ("pull-skill", "--personal-peer", "--confirm", "pull-skill")
+        options = ("fetch-skill", "--personal-peer", "--confirm", "fetch-skill")
         r = self.plan(*options)
-        row = r["rows"]["pull-skill"]
+        row = r["rows"]["fetch-skill"]
         self.assertEqual(row["action"], "INSTALL", row.get("reason"))
         self.assertEqual(row["links"], {}, "bootstrap helper must stand alone")
-        self.apply(r, *options, select="pull-skill")
-        self.assertEqual(git(self.B / "skills/pull-skill", "rev-parse", "HEAD"), tip)
+        self.apply(r, *options, select="fetch-skill")
+        self.assertEqual(git(self.B / "skills/fetch-skill", "rev-parse", "HEAD"), tip)

@@ -1,16 +1,3 @@
----
-name: pull-skill
-description: Use when pulling one or all skills from a peer.
-version: 0.0.6
-license: UNLICENSED
-author: pull-skill contributors
-platforms: [macos, linux]
-metadata:
-  hermes:
-    tags: [skills, git, transfer, portability]
-    related_skills: []
----
-
 # Pull a skill into this Hermes profile
 
 ## When to use
