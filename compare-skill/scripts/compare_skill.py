@@ -1,0 +1,675 @@
+"""Read-only comparisons. Nothing in this module publishes or integrates a skill."""
+
+import argparse
+import copy
+import difflib
+import io
+import json
+import os
+import re
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+
+# The adapter is local. Never import code from the catalog being compared.
+HERE = Path(__file__).resolve().parent
+HELPER = HERE.parent.parent / "pull-skill"
+if HELPER.is_symlink() or not (HELPER / "scripts/supplements.py").is_file():
+    raise SystemExit(
+        "Need a reviewed pull-skill >= 0.0.2 beside compare-skill. No remote code loaded."
+    )
+sys.path[:0] = [str(HERE), str(HELPER / "scripts")]
+import engine as e
+import policy
+import sources as s
+import supplements
+from engine import Stop, check, git, text
+
+
+def options():
+    parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
+    parser.add_argument("name", nargs="?")
+    parser.add_argument("--all", action="store_true")
+    src = parser.add_mutually_exclusive_group(required=True)
+    src.add_argument("--source")
+    src.add_argument("--host")
+    parser.add_argument("--user")
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--hermes-home", default="~/.hermes")
+    parser.add_argument("--ref", default="HEAD", help="peer revision for NAME only")
+    parser.add_argument("--subdir")
+    parser.add_argument("--allow-http", action="store_true")
+    parser.add_argument("--details", action="store_true")
+    parser.add_argument(
+        "--review",
+        action="store_true",
+        help="save a private, bounded text diff under profile scratch",
+    )
+    parser.add_argument("--return-host")
+    parser.add_argument("--return-user")
+    parser.add_argument("--return-port", type=int)
+    parser.add_argument("--return-hermes-home")
+    parser.add_argument("--handoff", action="store_true")
+    opt = parser.parse_args()
+    opt.compare_empty = (
+        True  # Unlike an install, a valid empty peer library is meaningful.
+    )
+    check(bool(opt.name) != opt.all, "supply NAME or --all")
+    check(not opt.all or opt.ref == "HEAD", "--ref requires a named skill, not --all")
+    return opt
+
+
+# Probe already rejected unsafe Git layouts. For dirty ordinary checkouts only,
+# compare the committed revision, never the uncommitted files or a private overlay.
+DIRTY_TIP = r"""
+set -eu
+export GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0
+cd -P "$1"
+git symbolic-ref --quiet HEAD
+if git show-ref --verify --quiet refs/heads/pull-skill/shared; then exit 25; else test "$?" -eq 1; fi
+git rev-parse --verify 'HEAD^{commit}'
+"""
+
+
+def dirty_tip(peer, n):
+    path = peer.root / peer.items[n]
+    data = s.shell(DIRTY_TIP, path, ssh=peer.ssh).decode().splitlines()
+    check(
+        len(data) == 2
+        and data[0] != "refs/heads/pull-skill/local"
+        and re.fullmatch("[a-f0-9]{40,64}", data[1]),
+        "dirty or private adaptation cannot be compared",
+    )
+    return data[1]
+
+
+def snapshot(peer, n, p, *, ref="HEAD"):
+    if n not in peer.items:
+        return {"state": "ABSENT"}, {}
+    # Directory peers select a ref at acquisition. Keep their pins for recheck,
+    # but never let the root's selection leak into a dependency or helper probe.
+    if not peer.bundle and ref != peer.opt.ref:
+        peer = copy.copy(peer)
+        peer.opt = SimpleNamespace(**(vars(peer.opt) | {"ref": ref}))
+    side = {"path": peer.items[n]}
+    if peer.bundle:
+        side.update(
+            source_revision=peer.rev, subdir=peer.subs[n], ref=peer.exchange_ref
+        )
+    dirty = False
+    try:
+        tip, files, _ = peer.acquire(n, p)
+    except Stop as exc:
+        if peer.bundle or not ("uncommitted" in str(exc) or "unstaged" in str(exc)):
+            raise
+        check(ref == "HEAD", "dirty checkout: cannot compare explicit --ref")
+        path = peer.root / peer.items[n]
+        check(
+            s.probe(path, peer.ssh, allow_dirty=True)[0] == "dirty",
+            "peer changed; repeat",
+        )
+        url = peer.host + ":" + str(path) if peer.ssh else str(path)
+        tip = e.fetch(p, url, "HEAD", dirty_tip(peer, n), ssh=peer.sshcmd)
+        dirty = True
+        check(dirty_tip(peer, n) == tip, "moving peer")
+    side["state"] = (
+        "DIRTY"
+        if dirty
+        else "COMMITTED_ONLY"
+        if peer.bundle
+        else "CLEAN"
+        if tip
+        else "PLAIN"
+    )
+    if tip:
+        side["tip"] = tip
+        files = e.tree_files(p, tip)
+        if not peer.bundle:
+            head, exchange, _ = (tip, "HEAD", tip) if dirty else peer.pins[n][1]
+            side.update(
+                installed=head,
+                ref=exchange if ref == "HEAD" else ref,
+                outside_git=peer.extra_inventory.get(n, {}),
+            )
+            if ref != "HEAD" and ref != exchange and tip != head:
+                side["noncurrent_ref"] = True
+    else:
+        side["snapshot"] = e.fingerprint(files)
+    check(
+        not any(policy.sensitive_path(path) for path in files),
+        "sensitive package path; review privately",
+    )
+    fm, _ = s.parsed_header(files)
+    check(fm["name"] == n, "directory and skill name disagree")
+    side.update(
+        version=str(fm.get("version", ""))[:80],
+        tree=e.fingerprint(files),
+        links=policy.links(files),
+    )
+    return side, files
+
+
+def commits(p, rev):
+    items = []
+    for line in git(
+        p, "log", "--no-show-signature", "--max-count=30", "--format=%H%x09%s", rev
+    ).stdout.splitlines():
+        sha, _, subject = line.partition(b"\t")
+        # Subject is untrusted display data. Never put it in a receiving prompt.
+        if not re.fullmatch(rb"[a-f0-9]{40,64}", sha):
+            continue
+        message = subject.decode(errors="replace")[:150]
+        if not message.isprintable() or policy.CREDENTIAL_PATTERN.search(subject):
+            message = "[private]"
+        items.append({"id": sha.decode(), "subject": message})
+    return items
+
+
+def compare(p, left, right, details):
+    a, A = left
+    b, B = right
+    row = {
+        "local": a,
+        "remote": b,
+        "versions_equal": bool(a.get("version"))
+        and a.get("version") == b.get("version"),
+    }
+    row["files"] = {
+        f: ("added" if f not in B else "removed" if f not in A else "modified")
+        for f in sorted(set(A) | set(B))
+        if A.get(f) != B.get(f)
+    }
+    row["content_equal"] = A == B
+    l, r = a.get("tip"), b.get("tip")
+    if l and r:
+        common = text(p, "merge-base", l, r, ok=(0, 1))
+        row["base"] = common or None
+        if not common:
+            return dict(row, relation="UNRELATED", next="REVIEW_ORIGIN")
+        x, y = map(
+            int, text(p, "rev-list", "--left-right", "--count", l + "..." + r).split()
+        )
+        row.update(local_only=x, remote_only=y)
+        if details:
+            row["commits"] = {
+                "local": commits(p, r + ".." + l),
+                "remote": commits(p, l + ".." + r),
+            }
+        if l == r:
+            # Selecting an older peer revision is not a private adaptation.
+            receiver = r if b.get("noncurrent_ref") else b.get("installed", r)
+            different = a.get("installed", l) != receiver
+            row["adaptations_differ"] = different
+            return dict(
+                row,
+                relation="ADAPTED_SYNCED" if different else "IDENTICAL",
+                next="NONE",
+            )
+        row["unique_patches"] = list(
+            map(
+                int,
+                text(
+                    p,
+                    "rev-list",
+                    "--no-merges",
+                    "--left-right",
+                    "--count",
+                    "--cherry-pick",
+                    l + "..." + r,
+                ).split(),
+            )
+        )
+        if A == B:
+            return dict(row, relation="CONTENT_IDENTICAL", next="REVIEW_HISTORY")
+        if not y:
+            return dict(row, relation="LOCAL_AHEAD", next="REMOTE_PULL")
+        if not x:
+            return dict(row, relation="REMOTE_AHEAD", next="LOCAL_PULL")
+        # Never check out either history. Only attempt a trial after rejecting
+        # unsupported git attributes and active filters on both sides and base.
+        for files in A, B, e.tree_files(p, common):
+            for name, blob in files.items():
+                if name.lower().endswith(".gitattributes"):
+                    policy._binary_declarations(name, blob[1], files)
+        trial = git(
+            p, "merge-tree", "--write-tree", "--name-only", "-z", l, r, ok=(0, 1)
+        )
+        fields = trial.stdout.partition(b"\0\0")[0].split(b"\0")
+        if trial.returncode:
+            return dict(
+                row,
+                relation="DIVERGED_CONFLICT",
+                next="STOP",
+                conflicts=[x.decode(errors="replace") for x in fields[1:] if x],
+            )
+        return dict(
+            row,
+            relation="DIVERGED_CLEAN",
+            next="RECONCILE_LOCALLY_FIRST",
+            trial_tree=fields[0].decode(),
+        )
+    if not A and not B:
+        return dict(row, relation="MISSING_BOTH", next="STOP")
+    if not B:
+        return dict(row, relation="LOCAL_ONLY", next="REMOTE_PULL")
+    if not A:
+        return dict(row, relation="REMOTE_ONLY", next="LOCAL_PULL")
+    return dict(
+        row, relation="UNVERSIONED", next="NONE" if A == B else "REVIEW_BASELINE"
+    )
+
+
+def assess(p, n, left, right, row, work):
+    """Estimate exchange readiness separately. Only the actual receiver can authorize it."""
+    a, A = left
+    b, B = right
+    reasons = []
+    row["blockers"] = reasons
+    row["review"] = []
+    contracts = []
+    for label, side, files in (("local", a, A), ("remote", b, B)):
+        try:
+            rule = policy.contract(files, n)
+            contracts.append(rule)
+            if rule:
+                side["contract_revision"] = rule["contract_revision"]
+            if files:
+                meta = s.parsed_header(files)[0]
+                side["platforms"] = meta.get("platforms") or []
+                check(
+                    isinstance(side["platforms"], list)
+                    and all(isinstance(x, str) for x in side["platforms"]),
+                    "invalid platforms",
+                )
+            if "references/supplements.json" in files:
+                manifest = json.loads(files["references/supplements.json"][1])
+                required = manifest["required"]
+                check(
+                    manifest["schema"] == 1 and isinstance(required, list),
+                    "invalid supplemental manifest",
+                )
+                missing = [e.safe_path(x) for x in required if x not in files]
+                check(
+                    all(supplements._eligible(x) for x in missing),
+                    "unavailable or private requirement",
+                )
+                side["outside_required"] = missing
+                if side["outside_required"]:
+                    row["review"].append(
+                        label + ": required outside-Git files; pin before transfer"
+                    )
+            if side.get("outside_git", {}).get("ignored"):
+                row["review"].append(label + ": ignored files, not included in Git")
+        except (Stop, ValueError, TypeError, AttributeError, KeyError, RecursionError):
+            reasons.append(label + ": invalid contract or requirements")
+    if len(contracts) == 2:
+        x, y = contracts
+        if x and y and x != y and x["contract_revision"] == y["contract_revision"]:
+            reasons.append("contract conflict: same revision differs")
+        elif x != y:
+            row["review"].append("portability migrations require local review")
+    if row["next"] in ("LOCAL_PULL", "REMOTE_PULL", "RECONCILE_LOCALLY_FIRST"):
+        going = row["next"] == "REMOTE_PULL"
+        side, source, old = (a, A, B) if going else (b, B, A)
+        if going and b.get("noncurrent_ref"):
+            reasons.append(
+                "selected --ref is not installed; compare HEAD before handoff"
+            )
+        if side.get("outside_required"):
+            reasons.append(
+                "required supplement: review metadata, approve exact --extra paths, then re-inspect"
+            )
+        if row["relation"] == "DIVERGED_CLEAN":
+            source = e.tree_files(p, row["trial_tree"])
+        approved = (
+            policy.reviewed(n, old, source)
+            if a.get("tip")
+            and b.get("tip")
+            and row["relation"] in ("LOCAL_AHEAD", "REMOTE_AHEAD")
+            else {}
+        )
+        receiver = b if going else a
+        # pull-skill cannot review a Git-only source or a managed destination,
+        # even when a native adaptation currently has identical shared/local tips.
+        if approved and (
+            side["state"] != "CLEAN"
+            or receiver["state"] != "CLEAN"
+            or receiver.get("ref") == s.SHARED
+            or receiver.get("installed") != receiver["tip"]
+        ):
+            reasons.append(
+                "baseline review requires a clean directory source and an ordinary clean receiver; review separately"
+            )
+            approved = {}
+        if approved:
+            row["baseline_review"] = sorted(approved)
+            row["review"].append(
+                "existing flagged objects: explicit receiver baseline review required"
+            )
+        try:
+            if len(contracts) == 2 and not reasons:
+                previous, incoming = reversed(contracts) if going else contracts
+                proposed = (
+                    policy.contract(source, n)
+                    if row["relation"] == "DIVERGED_CLEAN"
+                    else incoming
+                )
+                # Compare full rules at equal revisions before omitting bindings.
+                # Only the actual receiver may resolve local Hermes settings.
+                for rule in (previous, incoming):
+                    if (
+                        proposed
+                        and rule.get("contract_revision")
+                        == proposed["contract_revision"]
+                    ):
+                        check(
+                            rule == proposed, "contract conflict: same revision differs"
+                        )
+                if previous != proposed:
+                    policy.migration(
+                        previous, proposed and dict(proposed, bindings=[]), {}
+                    )
+            if side.get("tip"):
+                policy.history(p, side["tip"], approved)
+            policy.inspect_files(source, approved)
+            if row["relation"] == "DIVERGED_CLEAN":
+                row["trial_links"] = policy.links(source)
+            # Receiver OS is not necessarily ours. Use the native scanner but
+            # never resolve the other profile's private bindings or run skill_view.
+            from tools.skills_guard import scan_skill
+
+            with tempfile.TemporaryDirectory(dir=work) as temp:
+                package = Path(temp) / n
+                package.mkdir()
+                e.materialize(package, source)
+                verdict = scan_skill(package, source="community")
+                row["native_scan"] = verdict.verdict
+                if verdict.verdict == "caution":
+                    row["review"].append(
+                        "Hermes caution: receiver trust review required"
+                    )
+                for issue in verdict.findings:
+                    if (
+                        issue.severity == "critical"
+                        and approved.get(issue.file, (None, None))[1]
+                        != issue.pattern_id
+                    ):
+                        reasons.append("critical native finding: " + issue.pattern_id)
+        except Stop as err:
+            reasons.append(str(err))
+    if reasons:
+        row["next"] = "STOP"
+
+
+def capability(here, peer, p):
+    n = "pull-skill"
+    if peer.bundle or peer.single:
+        return {"status": "PROFILE_UNVERIFIED"}
+    if n not in here.items:
+        return {"status": "LOCAL_HELPER_UNAVAILABLE"}
+    if n not in peer.items and peer.ssh and peer.opt.source:
+        return {"status": "PROFILE_UNVERIFIED"}
+    try:
+        # An unrelated plain companion is outside a named comparison's scope.
+        # Probe both checkouts before acquiring either package.
+        probes = []
+        for library in here, peer:
+            if n in library.items:
+                path = library.root / library.items[n]
+                check(library.ssh or path.resolve() == path, "linked helper directory")
+                probes.append(s.probe(path, library.ssh))
+        if any(
+            ref != "HEAD" or head != tip or not re.fullmatch("[a-f0-9]{40,64}", head)
+            for head, ref, tip in probes
+        ):
+            return {"status": "REVIEW_HELPER"}
+        # Pin the observed HEADs. An explicit Git revision makes acquire refuse
+        # a directory that became plain after the probe, before inventory/tar.
+        e.init(p)
+        a, A = snapshot(here, n, p, ref=probes[0][0])
+        check(
+            a["state"] == "CLEAN"
+            and a["installed"] == a["tip"] == probes[0][0]
+            and all(
+                k in A
+                for k in (
+                    "scripts/launch.py",
+                    "scripts/sources.py",
+                    "scripts/supplements.py",
+                )
+            ),
+            "local helper not ready",
+        )
+        out = {"tip": a["tip"], "path": a["path"], "version": a["version"]}
+        if n not in peer.items:
+            # A bootstrap is an installation even outside the named graph.
+            absent = ({"state": "ABSENT"}, {})
+            candidate = compare(p, (a, A), absent, False)
+            assess(p, n, (a, A), absent, candidate, p.parent)
+            if candidate["blockers"]:
+                return dict(out, status="REVIEW_HELPER", blockers=candidate["blockers"])
+            return dict(out, status="BOOTSTRAP")
+        b, _ = snapshot(peer, n, p, ref=probes[1][0])
+        if (
+            b["state"] != "CLEAN"
+            or b["installed"] != b["tip"]
+            or b["tip"] != probes[1][0]
+        ):
+            return dict(out, status="REVIEW_HELPER")
+        state = (
+            "MATCHING"
+            if a["tip"] == b["tip"]
+            else ("OLDER" if e.ancestor(p, b["tip"], a["tip"]) else "DIFFERENT")
+        )
+        return dict(out, status=state, receiver=b["tip"], receiver_version=b["version"])
+    except (Stop, ValueError, KeyError, TypeError, AttributeError, OSError):
+        return {"status": "REVIEW_HELPER"}
+
+
+def review(row, A, B, scratch, n):
+    if row.get("blockers") or not row.get("files"):
+        return
+    # Peer -> here, independent of which side will receive an update. Omit large,
+    # opaque, sensitive and binary content; do not activate any diff/text drivers.
+    parts = []
+    left = 1024 * 1024
+    for f in row["files"]:
+        old = B.get(f, (False, b""))
+        new = A.get(f, (False, b""))
+        try:
+            policy.inspect_files({f: old})
+            policy.inspect_files({f: new})
+            check(max(len(old[1]), len(new[1])) <= 128000, "large")
+            lines = []
+            for _, raw in (old, new):
+                check(b"\0" not in raw, "binary")
+                block = list(io.StringIO(raw.decode()))
+                check(
+                    len(block) < 3000 and all(len(x) < 3000 for x in block), "oversize"
+                )
+                lines.append(block)
+            before = "peer/" + f if f in B else "/dev/null"
+            after = "here/" + f if f in A else "/dev/null"
+            patch = "".join(
+                line
+                if line.endswith("\n")
+                else line + "\n\\ No newline at end of file\n"
+                for line in difflib.unified_diff(*lines, before, after)
+            )
+            if not patch and (f not in B or f not in A):
+                patch = f"--- {before}\n+++ {after}\n(empty file)\n"
+            if old[0] != new[0]:
+                patch += f"\n{f}: executable {old[0]} -> {new[0]}\n"
+            check(len(patch.encode()) <= left, "review budget")
+            parts.append(patch)
+            left -= len(patch.encode())
+        except (ValueError, Stop):
+            row.setdefault("omitted", []).append(f)
+    if parts:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            dir=scratch,
+            encoding="utf8",
+            prefix="compare-" + n + "-",
+            suffix=".diff",
+            delete=False,
+        ) as f:
+            f.write("\n".join(parts))
+            row["review_file"] = f.name
+
+
+def report(opt):
+    from hermes_constants import get_hermes_home
+
+    for module, name in (
+        (policy, "sensitive_path"),
+        (policy, "reviewed"),
+        (policy, "migration"),
+        (supplements, "_eligible"),
+        (s, "probe"),
+        (s, "successors"),
+    ):
+        check(
+            callable(getattr(module, name, None)),
+            f"incompatible pull-skill: missing {module.__name__}.{name}",
+        )
+    home = Path(get_hermes_home()).resolve(strict=True)
+    root = home / "skills"
+    check(root.is_dir() and not root.is_symlink(), "check active profile")
+    scratch = home / "cache/scratch"
+    check(scratch.resolve() == scratch, "linked scratch directory")
+    scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(prefix="compare-", dir=scratch) as d:
+        work = Path(d)
+        peer = s.Peer(opt, work, root)
+        check(
+            not peer.bundle or getattr(peer, "exchange_ref", None),
+            "incompatible pull-skill: missing Git-only exchange_ref",
+        )
+        here = s.Peer(
+            SimpleNamespace(
+                source=str(root),
+                all=opt.all,
+                host=None,
+                subdir=None,
+                ref="HEAD",
+                extra=[],
+                compare_empty=True,
+            ),
+            work,
+            work,
+        )
+        lh = s.successors(here)
+        rh = s.successors(peer)
+        names = (
+            sorted(set(here.items) | set(peer.items) | set(lh) | set(rh))
+            if opt.all
+            else [s.name_ok(opt.name)]
+        )
+        rows = {}
+        for n in names:
+            if n in rows:
+                continue
+            try:
+                # Git-only catalogs are pinned at discovery, not acquisition.
+                # After the named root, use a fresh HEAD catalog for its graph.
+                if n != opt.name and peer.bundle and peer.opt.ref != "HEAD":
+                    defaults = SimpleNamespace(**(vars(opt) | {"ref": "HEAD"}))
+                    head = s.Peer(defaults, work / ".default", root)
+                    rh = s.successors(head)
+                    peer = head
+                if n in lh or n in rh:
+                    rows[n] = {
+                        "relation": "SUCCESSOR_AVAILABLE",
+                        "next": "REVIEW_SUCCESSOR",
+                        "local_successors": lh.get(n, []),
+                        "remote_successors": rh.get(n, []),
+                        "local_original": n in here.items,
+                        "remote_original": n in peer.items,
+                    }
+                    continue
+                p = work / n
+                e.init(p)
+                first = snapshot(here, n, p)
+                second = snapshot(peer, n, p, ref=opt.ref if n == opt.name else "HEAD")
+                rows[n] = compare(p, first, second, opt.details)
+                assess(p, n, first, second, rows[n], work)
+                links = (
+                    set(first[0].get("links", {}))
+                    | set(second[0].get("links", {}))
+                    | set(rows[n].get("trial_links", {}))
+                )
+                names.extend(sorted(links - set(rows)))
+                if "DIRTY" in (first[0]["state"], second[0]["state"]):
+                    rows[n].update(
+                        next="STOP",
+                        reason="uncommitted work: committed comparison only",
+                    )
+                for side in here, peer:
+                    if n in side.pins:
+                        side.recheck(n)
+                if opt.review:
+                    review(rows[n], first[1], second[1], scratch, n)
+            except Stop as exc:
+                rows[n] = {
+                    "relation": "UNPROMOTED_CHANGES"
+                    if "UNPROMOTED" in str(exc)
+                    else "UNKNOWN",
+                    "next": "STOP",
+                    "reason": str(exc),
+                }
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+                RecursionError,
+            ) as exc:
+                rows[n] = {
+                    "relation": "UNKNOWN",
+                    "next": "STOP",
+                    "reason": type(exc).__name__,
+                }
+        for n, row in rows.items():
+            for which in ("local", "remote"):
+                row[which + "_consumers"] = sorted(
+                    k for k, v in rows.items() if n in v.get(which, {}).get("links", {})
+                )
+        out = {
+            "local": str(root),
+            "requested_ref": opt.ref,
+            "counts": dict(Counter(r["relation"] for r in rows.values())),
+            "transport": peer.transport,
+            "rows": rows,
+            "peer_library": str(getattr(peer, "root", "")),
+            "helper": capability(here, peer, work / ".capability"),
+        }
+        if opt.handoff:
+            import handoff
+
+            out["handoff"] = handoff.render(out, opt, home)
+        return out
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        print(json.dumps(report(options()), indent=2))
+    except (
+        Stop,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OSError,
+        RecursionError,
+    ) as exc:
+        print(
+            json.dumps(
+                {"error": str(exc) if isinstance(exc, Stop) else type(exc).__name__}
+            )
+        )
+        sys.exit(2)
