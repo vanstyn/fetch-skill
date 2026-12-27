@@ -1,10 +1,8 @@
 # fetch-skill
 
-Use `fetch-skill` to compare and merge skills between Hermes agents. You can pull a skill as it is, bring together changes to two copies, or ask your model to help combine **independently written skills with different names**.
+Use `fetch-skill` to pull a skill from another Hermes agent, a folder or a repository into the agent you're using now.
 
-I run several Hermes agents. One learns a useful trick, another fixes an edge case, and pretty soon I don't want to overwrite either copy. I've mostly used `fetch-skill` to bring my own agents' skills back together. That's been working for me, so I'm sharing it.
-
-**Why “fetch”?** You run it on the agent that should receive the changes. If your laptop pulls a skill from your desktop, the comparison and any merge happen on the laptop. `fetch-skill` never pushes changes back. That way, you can review what will change on each machine before you approve it.
+I run several Hermes agents. Usually I just want a change I made on one machine to be available on another. Sometimes both agents have improved the same skill and I want to keep parts of each version. I've been using `fetch-skill` to bring my own copies back together, so I'm sharing it.
 
 **In development (`0.0.11`).** This is new. I've only tested it on macOS agents so far.
 
@@ -43,17 +41,66 @@ and verify that fetch-skill is enabled.
 
 If the agent can't run the command or complete the confirmation, use the [Terminal instructions](#terminal) with the same Hermes profile.
 
-## Start with a comparison
+## Pull a skill
 
-Start a new chat if Hermes doesn't see the skill yet. Use `fetch-skill` by name in your requests. By default, it brings skills over as ordinary files. You don't have to set up version tracking.
+Say you improved `daily-brief` on your desktop and want the update on your laptop. Open a Hermes chat **on the laptop** and ask:
 
-Suppose `daily-brief` on your laptop and `morning-notes` on your desktop both prepare a morning report. You like parts of each. On the laptop, try:
+> Use `fetch-skill` to pull `daily-brief` from `desktop`.
+
+Replace `daily-brief` with your skill's name and `desktop` with the SSH host name or alias your laptop uses. SSH between agents is the main use case I had in mind. The desktop doesn't need `fetch-skill` just to supply a skill. If Hermes doesn't see `fetch-skill` after installation, start a new chat.
+
+You don't need to ask for a comparison first. `fetch-skill` checks what you already have and what else the skill needs.
+
+- **Already up to date?** If the skill and its dependencies match, there's nothing to install.
+- **New skill or straightforward update?** Hermes shows you what it would install or change. Once you approve the plan, it applies the changes here and checks the result. New skills normally arrive as ordinary files.
+- **Both copies changed?** Hermes explains the differences, lays out your options and recommends a way forward. If there's a choice to make, it asks you. You can keep your version, take a particular change, combine parts of both, suggest a different solution or stop. If it can't establish what changed or protect local edits, it stops rather than guessing which copy is newer.
+
+You can also give it a local or mounted directory, a GitHub repository or another supported repository URL:
+
+> Use `fetch-skill` to pull `daily-brief` from `/shared/skills/daily-brief`.
+
+> Use `fetch-skill` to pull `daily-brief` from `https://github.com/OWNER/daily-brief.git`.
+
+## Get the merged version back to the other agent
+
+Suppose your desktop added a weather forecast and your laptop added a calendar summary. You kept both and tested the merged `daily-brief` on the laptop. **The desktop still has its original copy.**
+
+That's why it's called `fetch-skill`: the agent you ask pulls the skill and does any merge locally. It never pushes back. To get the same version on both machines, switch to a Hermes chat **on the desktop** and ask:
+
+> Use `fetch-skill` to pull `daily-brief` from `laptop`.
+
+The desktop now needs `fetch-skill` and SSH access to the laptop. Review the update there and check that the report includes both the forecast and the calendar. The idea is to merge once and pull the tested result back, not to have two agents independently work out the same merge. If the desktop has changed again, review those differences first.
+
+## When you want more control
+
+You can tell Hermes what matters to you right in the request. For example, to see the differences without changing anything:
+
+> Use `fetch-skill` to compare `daily-brief` here with the copy on `desktop`. Show me what changed and leave both copies alone.
+
+For a GitHub comparison, you can also use the slash command in chat. Replace `OWNER` with the repository owner's name:
+
+```text
+/fetch-skill compare daily-brief https://github.com/OWNER/daily-brief.git
+```
+
+Or give it a specific rule for the merge:
+
+> Use `fetch-skill` to pull `daily-brief` from `desktop`. Keep my calendar summary and add the forecast. If the weather service is down, I still want the rest of the report.
+
+### How this differs from a normal install
+
+If you just want a published skill as its author ships it, the usual Hermes installer is often enough. Here's when I reach for `fetch-skill` instead:
+
+1. **The skill doesn't need a release.** You can pull directly from another agent's private skills directory. You don't have to publish the skill to a hub or package it for distribution.
+2. **You can ask for a merge based on what the skills do.** The scripts compare files, dependencies and available history. The model running Hermes reads the instructions, code and tests to work out how each copy behaves. It can suggest how to combine them, then try to implement and test the choices you make. A clean file merge alone can't tell you whether a failed forecast will also suppress your calendar summary.
+
+## Combine skills with different names
+
+Two agents may have learned to do the same job independently. Suppose your laptop has `daily-brief` and your desktop has `morning-notes`. On the laptop, ask:
 
 > Use `fetch-skill` to compare `daily-brief` here with `morning-notes` on `desktop`. What do they have in common? What would I lose if I replaced one with the other? Don't change either one.
 
-Replace `desktop` with a host you can reach over SSH. The other agent doesn't need `fetch-skill` just to be a source. You can also compare a local or mounted folder, or pull from a repository URL. Your own skills don't have to be public.
-
-The scripts compare files and check dependencies. **The model running Hermes tries to understand what each skill does.** It reads the instructions, follows the code and looks at any tests. It should explain where the behaviors overlap, where they conflict and what each choice would mean. For example:
+Here's the kind of comparison to look for:
 
 | Behavior | `daily-brief` | `morning-notes` | What to decide |
 |---|---|---|---|
@@ -61,40 +108,21 @@ The scripts compare files and check dependencies. **The model running Hermes tri
 | Retry | Stops on error | Repeats the whole job | Could a retry send the report twice? |
 | Scheduling | Runs on request | Runs every weekday | Is there already a scheduled job on this machine? |
 
-If you don't know the other skill's name, you can ask `fetch-skill` to compare both libraries. Shared scripts, matching instructions or common history can suggest a pair. These are clues, not permission to replace anything.
+If you don't know the other skill's name, you can ask `fetch-skill` to compare both libraries. Similar instructions or shared code can suggest a match. You decide whether the skills belong together.
 
-## Merge the behavior you want
+### Merge the behavior you want
 
-For two versions of the same skill, Hermes can try to reconcile the changes. When the skills evolved independently, you may be designing a new skill together. Hermes should ask which behaviors to keep, what to call the result and what to do with the originals. You can pick one implementation, mix parts of both, suggest another approach or leave them separate.
-
-For the morning report, you might say:
+You may be designing a new skill together. Hermes should ask which behaviors to keep, what to call the result and what to do with the originals. You can give it your own answer:
 
 > Use `fetch-skill` to draft a new skill called `briefing`. Keep the preview. Retry report generation, but never retry delivery. Ask before sending. Leave both originals and the schedule alone. Show me how you tested that declining sends nothing.
 
-Hermes works on a private draft on **this agent**. It tries to turn your decisions into updated instructions, scripts, documentation and tests. Review the draft and ask what it tested and what it couldn't verify. Approving a design doesn't approve installation, changes to schedules or removal of the originals.
+Hermes works on a private draft on this agent. It tries to turn your decisions into updated instructions, scripts, documentation and tests. Review the draft and ask what it couldn't verify. Approving a design doesn't approve installation, changes to schedules or removal of the originals. Once you've approved and tested `briefing`, the other agent can pull it by its new name. See the [worked example](references/consolidation.md).
 
-**For a complicated merge, use a strong reasoning model that can review code.** Comparing file contents is straightforward. Judging whether two behaviors fit together is heuristic. A model can describe both skills convincingly and still miss that retrying the report also sends a second email. Results depend on how compatible the skills really are and how well the model understands them. Keep a backup and test the behavior you care about. Sometimes it's better to keep both.
-
-To use the result on both machines, merge once and test on each. After installing `briefing` on the laptop, switch to the desktop and ask:
-
-> Use `fetch-skill` to pull `briefing` from `laptop`. Check whether my existing weekday schedule would send the same report twice. Show me the plan before installing.
-
-The desktop pulls the finished skill rather than repeating the merge. See the [worked example](references/consolidation.md) for the full process.
-
-## Other requests to try
-
-```text
-/fetch-skill Compare report-export here with the copy at /shared/report-export.
-Show me the differences without installing anything.
-```
-
-> Use `fetch-skill` to pull `report-export` from `desktop` over SSH. Check what else it needs and show me the plan before changing anything.
-
-> Use `fetch-skill` to inspect `report-export` from `https://git.example.org/team/report-export.git`. What would I need to configure here?
-
-A comparison leaves both installations alone. A pull checks the proposed changes and dependencies before asking for approval. If local edits might be lost or the starting point is unclear, stop and review the differences. `fetch-skill` doesn't mirror your profile. Keep credentials, private data and settings specific to each machine out of the files you share.
+**For a complicated merge, use a strong reasoning model that can review code.** This kind of comparison is heuristic. A model can describe both skills convincingly and still miss that retrying the report also sends a second email. Results depend on how compatible the skills really are and how well the model understands them. Keep a backup and test the behavior you care about. Sometimes it's better to keep both.
 
 ## Requirements and troubleshooting
+
+`fetch-skill` transfers the selected skills, not your entire profile. Keep credentials, private data and machine-specific settings out of the files you share.
 
 - **Runtime:** Hermes with Python 3.11 or later. For a direct connection to another machine, you also need SSH access. See [runtime checks and setup](references/operations.md#runtime-and-scope).
 - **Platforms:** Tested on macOS agents only. Linux, including Linux under WSL, is untested. Native Windows can't run the current pull code: it uses Python's Unix-only [`fcntl`](https://docs.python.org/3/library/fcntl.html) for locking and checks Unix file ownership and permissions.
