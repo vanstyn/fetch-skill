@@ -65,11 +65,17 @@ You can also give it a local or mounted directory, a GitHub repository or anothe
 
 If you run the helper directly, `pull NAME` can now install immediately. Older versions only showed a plan. Use `inspect NAME` or `pull NAME --dry-run` for a preview.
 
+## Why “fetch” rather than “pull”?
+
+I borrowed the distinction from Git. `git fetch` brings in the other side's changes so you can compare them without changing your current branch. `git pull` goes a step further and tries to integrate them, for example by fast-forwarding or merging.
+
+I called it `fetch-skill` because you can stop at the comparison. Ask it to **compare** and neither installed copy changes. Ask it to **pull** and it applies the update or merges the changes on the agent you're using. Either way, the transfer goes in one direction. It never pushes anything back to the source.
+
 ## Get the merged version back to the other agent
 
 Suppose your desktop added a weather forecast and your laptop added a calendar summary. You kept both and tested the merged `daily-brief` on the laptop. **The desktop still has its original copy.**
 
-That's why it's called `fetch-skill`: the agent you ask pulls the skill and does any merge locally. It never pushes back. To get the same version on both machines, switch to a Hermes chat **on the desktop** and ask:
+To get the merged version there too, reverse the direction. Open a Hermes chat **on the desktop** and ask:
 
 > Use `fetch-skill` to pull `daily-brief` from `laptop`.
 
