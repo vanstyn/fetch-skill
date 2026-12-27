@@ -13,13 +13,13 @@ I run several Hermes agents. One learns a useful trick, another fixes an edge ca
 On the agent that will receive the skill, run this in a terminal:
 
 ```sh
-hermes skills install vanstyn/hermes-skill-fetch-skill/
+hermes skills install vanstyn/fetch-skill/
 ```
 
 Or, in an interactive Hermes CLI chat:
 
 ```text
-/skills install vanstyn/hermes-skill-fetch-skill/
+/skills install vanstyn/fetch-skill/
 ```
 
 Keep the trailing `/`. It tells Hermes the skill is at the root of the repository. If you already have a copy, [check for updates](#upgrade-fetch-skill) instead of installing a second one. Start a new chat if Hermes doesn't see it yet.
@@ -87,8 +87,8 @@ A comparison leaves both installations alone. A pull checks the proposed changes
 For the Hub install above, use the registered package name:
 
 ```sh
-hermes skills check hermes-skill-fetch-skill
-hermes skills update hermes-skill-fetch-skill
+hermes skills check fetch-skill
+hermes skills update fetch-skill
 ```
 
 The Hub updates the package without merging your edits. If Hermes has changed your copy, review and preserve those changes before replacing it. To prevent agent edits, you can run `hermes curator lock fetch-skill`. Leave existing installs in their current folder, whether at the root of your skills directory or in a category.
