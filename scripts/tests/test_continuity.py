@@ -58,9 +58,8 @@ class Continuity(unittest.TestCase):
         self.fx.plan("--all", "--diagnose-enclosing", error=True)
 
     def test_enclosing_rejects_bad_prefix_before_reading_blob(self):
-        import os
+        import shlex
         import shutil
-        from unittest.mock import patch
 
         lib = self.fx.A / "skills"
         paths = [
@@ -70,16 +69,13 @@ class Continuity(unittest.TestCase):
         fx.git(lib, "init", "-q", "-b", "main")
         fx.commit(lib)
         wrapper = self.fx.base / "git"
+        real = shlex.quote(shutil.which("git", path=self.fx.env["PATH"]))
         wrapper.write_text(
-            '#!/bin/sh\nexport GIT_TRACE="$HOME/trace"\nexec "$REAL_GIT" "$@"\n'
+            f'#!/bin/sh\nexport GIT_TRACE="$HOME/trace"\nexec {real} "$@"\n'
         )
         wrapper.chmod(0o700)
         trace = self.fx.base / "trace"
-        with patch.dict(
-            os.environ,
-            REAL_GIT=shutil.which("git"),
-            PATH=str(self.fx.base) + os.pathsep + os.environ["PATH"],
-        ):
+        with fx.tools(self.fx.env):
             for path in paths:
                 with self.subTest(path=path):
                     trace.write_text("")
@@ -91,9 +87,6 @@ class Continuity(unittest.TestCase):
                     self.assertNotIn("cat-file", commands)
 
     def test_diagnostic_ssh_double_never_reads_overlay_or_git_url(self):
-        import os
-        from unittest.mock import patch
-
         lib = self.fx.A / "skills"
         self.fx.make("sample", git_repo=False, meta="version: 1.0\n")
         fx.git(lib, "init", "-q", "-b", "main")
@@ -109,9 +102,7 @@ class Continuity(unittest.TestCase):
             "--hermes-home",
             str(self.fx.A),
         )
-        with patch.dict(
-            os.environ, PATH=str(self.fx.base) + os.pathsep + os.environ["PATH"]
-        ):
+        with fx.tools(self.fx.env):
             row = self.fx.plan(*args)["rows"]["sample"]
             self.assertEqual(row["enclosing"]["version"], "1.0")
             self.assertIsNone(row["enclosing"]["transfer"]["decisions"])

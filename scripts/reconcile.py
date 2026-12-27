@@ -89,6 +89,23 @@ def library_admin(root):
         and text(root, "rev-parse", "--show-toplevel") == str(root),
         "not an ordinary skills library repository",
     )
+    # Both layouts publish into the parent's working tree. Check on every
+    # inspection and publication pass, before resolving HEAD or walking trees.
+    e.check_hooks(root)
+    partial = git(
+        root,
+        "config",
+        "--includes",
+        "--name-only",
+        "--get-regexp",
+        r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$",
+        ok=(0, 1),
+    )
+    check(
+        partial.returncode == 1
+        and not any((admin / "objects/pack").glob("*.promisor")),
+        "partial or promisor library repository; review manually",
+    )
     return admin
 
 

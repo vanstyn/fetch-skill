@@ -11,6 +11,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
+import child_env
 import engine as e
 import yaml
 from engine import Stop, check, command, digest, fetch, fingerprint, inventory
@@ -154,11 +155,7 @@ def shell(script, *args, ssh=(), max_bytes=None):
     cmd = ["sh", "-s", "--", *map(str, args)]
     if ssh:
         cmd = [*ssh, shlex.join(cmd)]
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith("GIT_") or k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")
-    }
+    env = child_env.ssh() if ssh else child_env.git()
     if max_bytes is not None:
         return _bounded(cmd, env, script, max_bytes)
     if script == NOTICES:
@@ -203,15 +200,7 @@ def probe(path, ssh=(), allow_dirty=False, *, extras=()):
     return tuple(words[1:])
 
 
-SSH = [
-    "ssh",
-    "-oBatchMode=yes",
-    "-oStrictHostKeyChecking=yes",
-    "-oForwardAgent=no",
-    "-oClearAllForwardings=yes",
-    "-oConnectTimeout=12",
-    "-oRequestTTY=no",
-]
+SSH = e.SSH
 LIST = r"""
 set -eu
 case "$1" in '~/'*) base="$HOME/${1#??}";; /*) base=$1;; *) exit 22;; esac

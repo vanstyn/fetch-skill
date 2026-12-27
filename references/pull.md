@@ -28,6 +28,8 @@ If inspection stops at an **enclosing repository**, use `--diagnose-enclosing` a
 
 ## Run in this order
 
+**Storage first:** follow the receiver layout section of `operations.md`. An existing Git checkout keeps history. For new skills default to files (including shared library files) unless local policy opts into a per-skill repository. Only apply Git verification steps to independent checkouts. Otherwise verify `installed_snapshot`, discovery and which changes are pending in a shared parent.
+
 1. **Scope.** Establish the user objective, requested source, receiving profile and the owner's permission to bring this content **and its history** onto this host. Check `hermes --version`, `git --version`, `python3 --version`, `$HERMES_HOME` and the current project. If sensitive material might not be allowed across the boundary, require review by the source owner **before fetching**. Inspection itself reads content into private local staging. Do not inspect a live mailbox, secret file or unrelated user data. Never paste credentials or embed them in URLs. Do not run untrusted scripts or load a candidate with `skill_view` to inspect it.
 2. **Inspect.** Use the trusted local shell, not the incoming repo. Set `S` to the actual directory returned by skill_view; the template form below works when expansion is enabled. Quote all paths. Use argument arrays for user-supplied text. No package installation is needed on this Hermes build.
 

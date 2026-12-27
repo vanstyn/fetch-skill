@@ -25,7 +25,7 @@ _CONTROL = {
 _PRIVATE = re.compile(
     r"credential|secret|password|passwd|token|api[-_ ]?key|private[-_ ]?key|"
     r"(?:^|[^a-z0-9])(?:"
-    r"auth|oauth2?|accounts?|cookies?|keychain|keyring|keys?|private|env|netrc|"
+    r"auth|oauth2?|accounts?|cookies?|keychain|keyring|keys?|private|netrc|"
     r"id_(?:rsa|ed25519|dsa|ecdsa)|ssh|gpg|p12|pfx|pem|crt|jks|kdbx|"
     r"runtime|state|sessions?|logs?|captures?|recordings?|screenshots?|history|"
     r"profiles?|config\.ya?ml|traces?|dumps?|jsonl|sql|bin$|downloads?|backups?|"
@@ -41,6 +41,9 @@ def _eligible(path):
     return (
         0 < len(path) < 1024
         and path.isascii()
+        and not {"env", "dotenv", "environment"}.intersection(
+            re.split("[^a-z0-9]+", folded)
+        )
         and folded not in _CONTROL
         and not (
             folded.startswith("references/supersedes/") and folded.endswith(".json")

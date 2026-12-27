@@ -2,6 +2,7 @@
 
 import json
 import re
+from itertools import pairwise
 from pathlib import Path
 
 import continuity
@@ -38,10 +39,69 @@ def _binary_declarations(name, raw, files):
         )
 
 
-# Reviewed *existing* false positives, not a generic ignore list. See decisions.md.
-# A receipt describes one inert fixture or independently verified published asset.
-# No incoming policy, filename alone, or --confirm can create a receipt.
-RECEIPTS = {}
+# No publisher-provided exceptions. Only the receiver's existing private review
+# record can establish an exact comparison, never a file in a skill directory.
+def local_receipts():
+    import os
+    import stat
+
+    from hermes_constants import get_hermes_home
+
+    state = Path(get_hermes_home()) / "pull-skill"
+    path = state / "reviewed.json"
+    check(not state.is_symlink(), "linked review state")
+    if not path.exists() and not path.is_symlink():
+        return {}
+    info = state.stat()
+    check(
+        info.st_uid == os.getuid() and not info.st_mode & 0o077,
+        "private review state required",
+    )
+    check(not path.is_symlink() and path.is_file(), "invalid review file")
+    with os.fdopen(
+        os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+    ) as handle:
+        info = os.fstat(handle.fileno())
+        check(
+            stat.S_ISREG(info.st_mode)
+            and info.st_nlink == 1
+            and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077
+            and info.st_size <= 32768,
+            "private review file required",
+        )
+        data = json.loads(handle.read(32769))
+    check(isinstance(data, list) and len(data) <= 64, "invalid baseline list")
+    result = {}
+    for entry in data:
+        check(
+            isinstance(entry, list)
+            and len(entry) == 4
+            and all(isinstance(part, str) for part in entry),
+            "invalid receipt",
+        )
+        skill, rel, sha, kind = entry
+        key = (name_ok(skill), e.safe_path(rel))
+        check(
+            key not in result
+            and re.fullmatch("[a-f0-9]{64}", sha)
+            and not sensitive_path(rel)
+            and (
+                (
+                    kind == "embedded_private_key"
+                    and rel.startswith("tests/")
+                    and rel.endswith(".py")
+                )
+                or (
+                    kind == "aws_access_key_leaked"
+                    and "vendor" in Path(rel).parts
+                    and rel.endswith(".js")
+                )
+            ),
+            "unsupported review receipt",
+        )
+        result[key] = (sha, kind)
+    return result
 
 
 def reviewed(skill, baseline, proposed):
@@ -49,7 +109,7 @@ def reviewed(skill, baseline, proposed):
         return {}
     return {
         path: receipt
-        for (n, path), receipt in RECEIPTS.items()
+        for (n, path), receipt in local_receipts().items()
         if n == skill
         and path in baseline
         and proposed.get(path) == baseline[path]
@@ -216,8 +276,18 @@ RISKS = {
     "credential selector": r'find-generic-password|[\'"]accounts[\'"]\]\[',
     "fixed account or host": r'(?i)\b(?:account|username|server|host|mailbox)\s*=\s*[\'"][a-z0-9_.@-]+[\'"]',
     "local endpoint": r"(?i)\blocalhost\b|\b(?:127\.|10\.|192\.168\.)\d+\.",
-    "inline execution": r"!`[^`]+`",
 }
+
+
+def inline_commands(data):
+    """Line of the first nonempty bang-prefixed code span, not multiline prose."""
+    for number, line in enumerate(data.splitlines(), 1):
+        if "!" not in line:
+            continue
+        spans = line.split("`")
+        if any(left.endswith("!") and body for left, body in pairwise(spans[:-1])):
+            return number
+    return None
 
 
 def assess(files, n, work, row, personal=False, approved=None):
@@ -234,6 +304,8 @@ def assess(files, n, work, row, personal=False, approved=None):
     for f, (_, data) in files.items():
         if f.endswith((".py", ".sh", ".md", ".yaml", ".json", ".toml", ".js", ".txt")):
             data = data.decode(errors="replace")
+            if line := inline_commands(data):
+                issues.append(f"{f}:{line} inline execution")
             for key, pattern in RISKS.items():
                 hit = re.search(pattern, data)
                 if hit:

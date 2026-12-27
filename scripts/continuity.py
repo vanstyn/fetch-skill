@@ -124,7 +124,7 @@ SIGNALS = {
     key: re.compile(expr, re.IGNORECASE)
     for key, expr in {
         "macos": rb"\b(?:osascript|launchctl|xcrun|NSWorkspace|AppleScript|pbcopy|pbpaste|find-generic-password)\b|/Applications/|/opt/homebrew/",
-        "linux": rb"\b(?:systemctl|xdotool|xvfb|wayland|apt-get)\b|/proc/self/|\.desktop\b",
+        "linux": rb"\b(?:systemctl|xdotool|xvfb|wayland|apt-get)\b|/proc/(?:self|thread-self|[0-9]+)/|\.desktop\b",
         "windows": rb"\b(?:powershell|winreg|pywin32|win32com|cmd\.exe|LOCALAPPDATA)\b|[A-Z]:\\Program Files",
         "camoufox": rb"\bcamoufox\b",
         "playwright": rb"\bplaywright\b",

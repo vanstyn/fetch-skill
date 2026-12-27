@@ -461,6 +461,8 @@ def capability(here, peer, p):
                 k in A
                 for k in (
                     "scripts/launch.py",
+                    "scripts/child_env.py",
+                    "scripts/layout.py",
                     "scripts/compare_skill.py",
                     "scripts/pull_skill.py",
                     "scripts/engine.py",

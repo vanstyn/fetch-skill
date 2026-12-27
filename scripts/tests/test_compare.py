@@ -1,7 +1,6 @@
 """Offline comparisons of independent libraries. No live accounts or services."""
 
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -10,13 +9,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from test_transfer import fixture, git, tools
+
 SCRIPTS = Path(__file__).resolve().parents[1]
 HELPER = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
-
-
-def git(d, *args):
-    return subprocess.check_output(["git", "-C", str(d), *args], text=True).strip()
 
 
 def commit(d, title="fixture"):
@@ -36,15 +33,7 @@ class Compare(unittest.TestCase):
         self.B.mkdir(parents=True)
         self.a = self.A / "sample"
         self.b = self.B / "sample"
-        env = patch.dict(
-            os.environ,
-            HOME=str(self.home),
-            HERMES_HOME=str(self.A.parent),
-            GIT_CONFIG_NOSYSTEM="1",
-            GIT_CONFIG_GLOBAL=str(self.home / "gitconfig"),
-        )
-        env.start()
-        self.addCleanup(env.stop)
+        self.env = fixture(self, self.home, self.A.parent)
         git(self.home, "config", "--global", "user.name", "Fixture")
         git(self.home, "config", "--global", "user.email", "agent@example.invalid")
         self.make(self.a)
@@ -65,7 +54,12 @@ class Compare(unittest.TestCase):
         if "--host" not in args:
             cmd += ["--source", str(source or self.B)]
         p = subprocess.run(
-            cmd, text=True, capture_output=True, check=False, cwd=self.home
+            cmd,
+            text=True,
+            capture_output=True,
+            check=False,
+            cwd=self.home,
+            env=self.env,
         )
         self.assertEqual(p.returncode == 0, not fail, (p.stdout[:400], p.stderr[-700:]))
         return json.loads(p.stdout)
@@ -470,7 +464,9 @@ class Compare(unittest.TestCase):
         (self.a / "improvement").touch()
         commit(self.a)
         receipt = (c.e.digest(fixture), "embedded_private_key")
-        with patch.dict(c.policy.RECEIPTS, {("sample", path): receipt}):
+        with patch.object(
+            c.policy, "local_receipts", return_value={("sample", path): receipt}
+        ):
             ordinary = self.named_report()
             self.assertIn("--review-baseline sample", ordinary["handoff"])
             with self.subTest("Git-only source"):
@@ -685,9 +681,7 @@ class Compare(unittest.TestCase):
         sh = self.home / "ssh"
         sh.write_text('#!/bin/sh\nfor last do :; done\nexec sh -c "$last"\n')
         sh.chmod(0o700)
-        with patch.dict(
-            os.environ, PATH=str(self.home) + os.pathsep + os.environ["PATH"]
-        ):
+        with tools(self.env):
             r = self.row("--host", "fixture-alias", "--hermes-home", str(self.B.parent))
             self.assertEqual(r["remote"]["tip"], tip)
             self.assertEqual(r["next"], "LOCAL_PULL")

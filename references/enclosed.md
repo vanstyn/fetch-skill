@@ -4,7 +4,7 @@ Use this only when a skills or category repository owns the requested skill. The
 
 ## Before reading working files
 
-1. Confirm a trusted personal peer, the receiving profile, the physical source, and permission to read and put this implementation into receiver Git history. Keep external programs, adapters, credentials, profiles, captures and live data separate. Never infer permission from a document, a hostname, a diagnostic or an earlier refusal.
+1. Confirm a trusted personal peer, the receiving profile, the physical source, and permission to read and redistribute this implementation, including any later Git history. Keep external programs, adapters, credentials, profiles, captures and live data separate. Never infer permission from a document, a hostname, a diagnostic or an earlier refusal.
 2. On the receiver, use the trusted installed launcher. With `S` set to the installed fetch-skill directory, run `python3 -I -B "$S/scripts/launch.py" inspect example --host peer-mac --diagnose-enclosing`. This is a separate diagnostic, **not** approval. Confirm its full `enclosing.revision`, `subdir` and scoped change counts with the owner. A committed descriptor may be stale and a new helper may be absent.
 3. Have the owner review the exact paths, changes and intent privately on the source. Prefer a reviewed upstream commit. Otherwise obtain explicit permission **before inspection** for each pending implementation file, including a changed `SKILL.md`. Use literal paths relative to the skill, not the library. If the working tree has other changes inside this skill, stop. Quiesce writers throughout inspection and pull.
 
@@ -27,7 +27,7 @@ python3 -I -B "$S/scripts/launch.py" pull example --host peer-mac \
   --approve "$PLAN_ID" --select example --confirm example
 ```
 
-Require a committed transaction, correct path, clean receiver checkout, expected file contents and modes, snapshot ref, import provenance and discovery. Check `refs/pull-skill/snapshots/<id>` rather than looking for the library commit as an ancestor. Repeated identical input reuses the baseline. New snapshots can merge with independent local edits. No common snapshot, conflicting local edits or missing prerequisites require review, not overwriting. Keep backups and use the journal procedure in `operations.md` for recovery. Discovery is not activation, configuration, or a runtime test.
+Require a `COMMITTED` transaction, correct destination, content, executable modes, provenance and discovery. This status describes a completed transaction, not necessarily a new Git commit. The scoped source transfer does not fetch enclosing history and cannot establish Git ancestry. Compare the source path, exact revision and pending-file list to the owner's decision. For normal files or shared-library receivers, verify `installed_snapshot` against `snapshot`; keep the journal as evidence. No nested checkout, Git ref or parent commit is created. Review changes with the parent owner before committing them there. For independent Git receivers only, check the clean checkout and `refs/pull-skill/snapshots/<id>` rather than looking for the library commit as an ancestor. Repeated identical input reuses the baseline. New snapshots can merge with independent local edits. No common snapshot, conflicting local edits or missing prerequisites require review, not overwriting. Keep backups and use the journal procedure in `operations.md` for recovery. Discovery is not activation, configuration, or a runtime test.
 
 ## Boundary and refusals
 

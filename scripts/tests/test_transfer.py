@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,8 +15,41 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 
 
+# No default: even an accidental fixture Git write outside setUp must fail
+# before starting Git, not fall back to the invoking user's configuration.
+_fixture_git = ContextVar("fixture_git")
+
+
+def fixture(case, home, profile):
+    import child_env
+    import launch
+
+    env = launch.fixture_env(home, profile)
+    # Redirect only the skill's named lookups for in-process engine tests.
+    # The OS, other modules and nested test runners retain their own settings.
+    case.enterContext(patch.object(child_env, "getenv", env.get))
+    # Keep fixture Git writes independent of the code under test.
+    keys = ("HOME", "TMPDIR", "PATH", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL")
+    git_env = {key: env[key] for key in keys}
+    case.addCleanup(_fixture_git.reset, _fixture_git.set(git_env))
+    return env
+
+
+@contextmanager
+def tools(env):
+    """Expose executable doubles on the fixture PATH only."""
+    saved = env["PATH"]
+    env["PATH"] = env["HOME"] + os.pathsep + saved
+    try:
+        yield
+    finally:
+        env["PATH"] = saved
+
+
 def git(root, *args):
-    return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+    return subprocess.check_output(
+        ["git", "-C", str(root), *args], text=True, env=_fixture_git.get()
+    ).strip()
 
 
 def commit(p, message="fixture"):
@@ -24,6 +59,9 @@ def commit(p, message="fixture"):
 
 
 class Transfer(unittest.TestCase):
+    # This suite exercises the opt-in Git lifecycle; test_layout exercises defaults.
+    independent = True
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="peer skills ")
         self.addCleanup(self.temp.cleanup)
@@ -31,15 +69,7 @@ class Transfer(unittest.TestCase):
         self.A, self.B, self.C = (self.base / x for x in "ABC")
         for h in (self.A, self.B, self.C):
             (h / "skills").mkdir(parents=True)
-        env = patch.dict(
-            os.environ,
-            HOME=str(self.base),
-            HERMES_HOME=str(self.B),
-            GIT_CONFIG_NOSYSTEM="1",
-            GIT_CONFIG_GLOBAL=str(self.base / "gitconfig"),
-        )
-        env.start()
-        self.addCleanup(env.stop)
+        self.env = fixture(self, self.base, self.B)
         git(self.base, "config", "--global", "user.name", "Fixture User")
         git(self.base, "config", "--global", "user.email", "fixture@example.invalid")
 
@@ -148,6 +178,12 @@ class Transfer(unittest.TestCase):
 
     def call(self, *opts, source=None, target=None, error=False):
         args = [sys.executable, "-B", str(SCRIPTS / "pull_skill.py"), *opts]
+        if (
+            self.independent
+            and "--layout" not in args
+            and "--independent-receiver" not in args
+        ):
+            args += ["--layout", "independent"]
         if "--host" not in args:
             args += ["--source", str(source or self.A / "skills")]
         r = subprocess.run(
@@ -155,7 +191,7 @@ class Transfer(unittest.TestCase):
             capture_output=True,
             check=False,
             text=True,
-            env=dict(os.environ, HERMES_HOME=str(target or self.B)),
+            env=dict(self.env, HERMES_HOME=str(target or self.B)),
         )
         self.assertEqual(
             r.returncode == 0, not error, (r.stdout[-800:], r.stderr[-800:])
@@ -200,9 +236,7 @@ class Transfer(unittest.TestCase):
         sh = self.base / "ssh"
         sh.write_text('#!/bin/sh\nfor last do :; done\nexec sh -c "$last"\n')
         sh.chmod(0o700)
-        with patch.dict(
-            os.environ, PATH=str(self.base) + os.pathsep + os.environ["PATH"]
-        ):
+        with tools(self.env):
             for name in ("sample", "plain"):
                 args = (name, "--host", "fixture", "--hermes-home", str(self.A))
                 self.sync(*args, select=name)
@@ -438,6 +472,7 @@ with patch.object(Path,'rename',inject):runpy.run_path(script,run_name='__main__
             capture_output=True,
             check=False,
             text=True,
+            env=self.env,
         )
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("ROLLED_BACK", r.stdout, r.stderr)

@@ -141,9 +141,10 @@ class Practical(unittest.TestCase):
         for repo, letter in ((self.fx.a, "left"), (self.fx.b, "right")):
             (repo / letter).touch()
             fx.commit(repo)
-        with patch.dict(
-            c.policy.RECEIPTS,
-            {("sample", file): (c.e.digest(raw), "embedded_private_key")},
+        with patch.object(
+            c.policy,
+            "local_receipts",
+            return_value={("sample", file): (c.e.digest(raw), "embedded_private_key")},
         ):
             row = self.fx.named_report()["rows"]["sample"]
             self.assertEqual(

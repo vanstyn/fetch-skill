@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import continuity
 import engine as e
+import layout
 import policy
 import reconcile
 import supplements
@@ -121,9 +122,13 @@ def prepare(ctx, n, row):
     peer, root, work, local = ctx
     rel = local.get(n, peer.items[n])
     d = destination(root, rel)
-    p = work / n
+    row["layout"] = layout.choose(root, d, n, peer.opt)
+    snapshot = row["layout"] != "independent"
+    p = work / (".incoming-" + n if snapshot else n)
     check(not d.exists() or n in local, "destination occupied; inspect before adopting")
-    if peer.opt.independent_receiver:
+    if row["layout"] == "library":
+        row["library_head"] = layout.library_state(root, d)
+    elif peer.opt.independent_receiver:
         row["library_head"] = reconcile.independent(root, d)
     else:
         reconcile.check_category(root, d)
@@ -138,7 +143,10 @@ def prepare(ctx, n, row):
             "source/destination overlap",
         )
     policy.receiver_guard(n, d, root, row)
-    if d.exists():
+    if snapshot:
+        old_plain = inventory(d, False) if d.exists() else {}
+        e.init(p)
+    elif d.exists():
         status = probe(d, allow_dirty=n in opt.commit_local)
         if status[0] == "plain":
             check(n in opt.adopt, "unversioned receiver: inspect and explicitly adopt")
@@ -241,6 +249,9 @@ def prepare(ctx, n, row):
         parsed_header(files)[0]["name"] == n, "directory and declared skill name differ"
     )
     row["links"] = policy.links(files)
+    if snapshot:
+        layout.prepare_files(peer, root, d, p, n, row, files, tip, prior)
+        return
     incoming = dict(row["links"])
     resolving = n == opt.name and (opt.reconcile or opt.resolved)
     ordinary = (
@@ -437,6 +448,7 @@ def plan(ctx, opt):
         row["review_required"] = bool(
             row.get("findings")
             or row.get("library_head")
+            or row.get("changes")
             or row.get("commit_only")
             or row.get("enclosing")
             or row.get("resolution")
@@ -464,7 +476,7 @@ def plan(ctx, opt):
         ]
         if concerns:
             row["dependency_review"] = concerns
-        if row.get("tree") and any(
+        if (row.get("tree") or row.get("snapshot")) and any(
             rows[k]["action"] == "UNAVAILABLE" for k in concerns
         ):
             row["runtime"] = "SETUP_PENDING"
@@ -618,11 +630,7 @@ def publish(ctx, opt, report, state):
                 == state.stat().st_dev,
                 "cross-device install is not recoverable",
             )
-            if row.get("library_head"):
-                check(
-                    reconcile.independent(root, d) == row["library_head"],
-                    "receiver library changed",
-                )
+            layout.recheck(root, d, row, n, opt)
             if row.get("commit_only"):
                 check(
                     reconcile.verify_commit(peer, n) == row["pending_excluded"],
@@ -632,7 +640,7 @@ def publish(ctx, opt, report, state):
                 peer.recheck(n)
             if row["action"] not in ("IDENTICAL", "LOCAL_AHEAD"):
                 steps.append((n, d, stamp(work / n)))
-            row["candidate"] = oid(work / n)
+            row["candidate"] = row["snapshot"] if row.get("snapshot") else oid(work / n)
         backup.mkdir()
         originals = backup / "original"
         displaced_root = backup / "displaced"
@@ -653,11 +661,7 @@ def publish(ctx, opt, report, state):
                     "concurrent edit",
                 )
                 policy.receiver_guard(n, d, root, rows[n])
-                if rows[n].get("library_head"):
-                    check(
-                        reconcile.independent(root, d) == rows[n]["library_head"],
-                        "receiver library changed",
-                    )
+                layout.recheck(root, d, rows[n], n, opt)
                 # A rename can take effect even if interrupted before it returns.
                 attempted.append((n, d, after))
                 if rows[n]["before"] is not None:
@@ -677,11 +681,14 @@ def publish(ctx, opt, report, state):
             for n in selected:
                 row = rows[n]
                 d = destination(root, row["path"])
-                probe(d)
                 check(
                     (d / "SKILL.md") in discovered,
                     "Hermes cannot discover installed path",
                 )
+                if row.get("snapshot"):
+                    layout.verify(d, row, root)
+                    continue
+                probe(d)
                 check(
                     oid(d) == row["candidate"]
                     and text(d, "rev-parse", "HEAD^{tree}") == row["tree"],
@@ -768,6 +775,12 @@ def parser():
         metavar="NAME",
         help="personal peers only: compare pinned, already installed fixture/vendor findings",
     )
+    ap.add_argument(
+        "--layout",
+        choices=("auto", "files", "independent"),
+        default="auto",
+        help="auto keeps existing checkouts and installs new skills as files; independent opts into per-skill Git",
+    )
     ap.add_argument("--adopt", action="append", default=[])
     ap.add_argument(
         "--extra",
@@ -840,6 +853,10 @@ def main():
     check(bool(opt.name) != opt.all, "supply one skill or --all")
     reconcile.validate(opt)
     check(
+        not (opt.layout == "files" and (opt.independent_receiver or opt.adopt)),
+        "conflicting receiver layout",
+    )
+    check(
         not opt.known_working_on or (opt.name and opt.document_platform == [opt.name]),
         "owner OS evidence is for a single named --document-platform only",
     )
@@ -866,7 +883,12 @@ def main():
         not any(
             (p / ".git").exists() or (p / ".git").is_symlink() for p in root.parents
         )
-        and (not library or opt.independent_receiver or opt.diagnose_enclosing),
+        and (
+            not library
+            or opt.layout != "independent"
+            or opt.independent_receiver
+            or opt.diagnose_enclosing
+        ),
         "skills root inside enclosing repository; no nested writes",
     )
     with tempfile.TemporaryDirectory(dir=state, prefix="plan-") as tmp:
@@ -899,7 +921,10 @@ def main():
             check(opt.op == "inspect", "--review is inspection only")
             out = Path(tempfile.mkdtemp(prefix="review-", dir=state))
             for n, row in report["rows"].items():
-                if row.get("tree"):
+                if row.get("snapshot") and row.get("action") != "BLOCKED":
+                    layout.verify(work / n, dict(row))
+                    shutil.copytree(work / n, out / n)
+                elif row.get("tree"):
                     if opt.work_copy:
                         if row.get("mode") in ("adapted", "pseudo-portable"):
                             continue

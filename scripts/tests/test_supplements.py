@@ -29,11 +29,7 @@ class Supplements(unittest.TestCase):
             shim = self.fx.base / "ssh"
             shim.write_text('#!/bin/sh\nfor last do :; done\nexec sh -c "$last"\n')
             shim.chmod(0o700)
-            self.enterContext(
-                patch.dict(
-                    os.environ, PATH=str(self.fx.base) + os.pathsep + os.environ["PATH"]
-                )
-            )
+            self.enterContext(tt.tools(self.fx.env))
         opt = SimpleNamespace(
             source=str(source or self.fx.A),
             host="fixture" if remote else None,
@@ -362,9 +358,7 @@ class Supplements(unittest.TestCase):
         shim.write_text('#!/bin/sh\n: > "$HOME/tar-invoked"\nexit 1\n')
         shim.chmod(0o700)
         with (
-            patch.dict(
-                os.environ, PATH=str(self.fx.base) + os.pathsep + os.environ["PATH"]
-            ),
+            tt.tools(self.fx.env),
             patch.object(e, "MAX_SIZE", 64),
         ):
             for remote in (False, True):

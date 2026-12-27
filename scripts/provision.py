@@ -212,7 +212,7 @@ def _stage(tmp, wheels):
 def _venv(name, wheels):
     if __name__ != "__main__":
         raise SystemExit("Provision only via standalone CLI.")
-    home = Path(os.environ.get("HERMES_HOME", ""))
+    home = Path(os.getenv("HERMES_HOME", ""))
     if not (
         re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name)
         and len(wheels) <= 32
@@ -313,7 +313,8 @@ def _main():
             for cmd in args.commands
         ):
             parser.error("invalid commands")
-        path = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
+        paths = os.getenv("PATH", os.defpath).split(os.pathsep)
+        path = os.pathsep.join(p for p in paths if os.path.isabs(p))
         return {
             "available": [bool(shutil.which(cmd, path=path)) for cmd in args.commands]
         }

@@ -1,12 +1,10 @@
 """Run both operations from a single package in artificial homes."""
 
 import json
-import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import test_transfer as fx
 
@@ -30,6 +28,7 @@ class Fetch(unittest.TestCase):
             [sys.executable, "-B", str(S / script), *args],
             check=False,
             cwd=self.fx.base,
+            env=self.fx.env,
             text=True,
             capture_output=True,
             timeout=60,
@@ -63,13 +62,16 @@ class Fetch(unittest.TestCase):
         comp = self.invoke("compare", "sample", uri)
         self.assertEqual(comp["counts"], {"REMOTE_ONLY": 1})
         self.assertFalse(dest.exists())
-        plan = self.invoke("pull", "sample", uri)
+        flags = ("--layout", "independent")
+        plan = self.invoke("pull", "sample", uri, *flags)
         self.assertEqual(plan["rows"]["sample"]["action"], "INSTALL")
         self.assertNotIn("status", plan)
         self.assertFalse(dest.exists())
-        self.assertEqual(plan["id"], self.invoke("inspect", "sample", uri)["id"])
+        self.assertEqual(
+            plan["id"], self.invoke("inspect", "sample", uri, *flags)["id"]
+        )
         result = self.invoke(
-            "pull", "sample", uri, "--approve", plan["id"], "--select", "sample"
+            "pull", "sample", uri, *flags, "--approve", plan["id"], "--select", "sample"
         )
         self.assertEqual(result["status"], "COMMITTED")
         self.assertEqual(
@@ -85,9 +87,7 @@ class Fetch(unittest.TestCase):
         helper.write_text('#!/bin/sh\nfor last do :; done\nexec sh -c "$last"\n')
         helper.chmod(0o700)
         location = "operator@fixture:" + str(self.fx.A / "skills")
-        with patch.dict(
-            os.environ, PATH=str(self.fx.base) + os.pathsep + os.environ["PATH"]
-        ):
+        with fx.tools(self.fx.env):
             report = self.invoke("compare", "sample", location)
             self.assertEqual(report["transport"], "ssh")
             self.assertEqual(report["rows"]["sample"]["remote"]["state"], "CLEAN")
@@ -166,10 +166,16 @@ class Fetch(unittest.TestCase):
         msg = report["handoff"]
         fetch = next(line for line in msg.splitlines() if "git fetch " in line)
         self.assertTrue(fetch.endswith(fx.git(h, "rev-parse", "HEAD")))
+        self.assertIn("-oForwardX11=no", fetch)
         self.assertIn("inspect fetch-skill ", msg)
         self.assertIn("inspect sample ", msg)
         self.assertNotIn("inspect pull-skill", msg)
         self.assertIn("fetch-skill", msg)
+        (h / "scripts/layout.py").unlink()
+        pairs.commit(h)
+        incomplete = a.call("sample", "--handoff", "--return-host", "origin")
+        self.assertEqual(incomplete["helper"]["status"], "REVIEW_HELPER")
+        self.assertTrue(incomplete["handoff"].startswith("STOP"))
         for old in ("pull-skill", "compare-skill"):
             row = a.call(old)["rows"][old]
             self.assertEqual(row["relation"], "SUCCESSOR_AVAILABLE")

@@ -101,15 +101,51 @@ def dispatch(argv):
     return "pull_skill.py", [mode, *args]
 
 
+def fixture_env(home, profile):
+    """Only the installed runtime and synthetic test directories, no shell state."""
+    import hermes_constants
+
+    # The launcher has bootstrapped in -I mode. Don't copy an ambient
+    # PYTHONPATH, the working directory, or unrelated test imports.
+    core = Path(hermes_constants.__file__).resolve().parent
+    packages = [
+        p
+        for p in sys.path
+        if Path(p).is_absolute() and Path(p).name in {"site-packages", "dist-packages"}
+    ]
+    return {
+        "PATH": os.defpath,
+        "HOME": str(home),
+        "TMPDIR": str(home),
+        "HERMES_HOME": str(profile),
+        "HERMES_DISABLE_LAZY_INSTALLS": "1",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": str(home / "gitconfig"),
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONPATH": os.pathsep.join([str(core), *packages]),
+    }
+
+
 def start():
     scripts = Path(__file__).resolve().parent
     if sys.argv[1:] in ([], ["--help"], ["-h"]):
         print(USAGE)
         return
     if sys.argv[1:2] != ["--runtime"]:
-        # Discovery uses the trusted installed CLI, never a binary in the incoming skill.
+        # -I omits the script directory. Only import from the trusted launcher.
+        sys.path.insert(0, str(scripts))
+        import child_env
+
+        env = child_env.discovery()
+
         def read(*args):
-            return subprocess.check_output(["hermes", *args], text=True, timeout=30)
+            return subprocess.check_output(
+                ["hermes", *args],
+                text=True,
+                timeout=30,
+                env=env,
+                stdin=subprocess.DEVNULL,
+            )
 
         core = re.search(r"^Install directory: (.+)$", read("--version"), re.MULTILINE)
         if not core:
@@ -119,7 +155,10 @@ def start():
         python = json.loads(read("--print-runtime-command", "--module", "site"))[0]
         if not Path(python).is_absolute():
             raise SystemExit("Expected absolute Hermes Python")
-        os.execv(
+        if sys.argv[1:] != ["--test"]:
+            script, args = dispatch(sys.argv[1:])
+            env = child_env.runtime(args, compare=script == "compare_skill.py")
+        os.execve(
             python,
             [
                 python,
@@ -130,6 +169,7 @@ def start():
                 core[1],
                 *sys.argv[1:],
             ],
+            env,
         )
     root = Path(sys.argv[2]).resolve(strict=True)
     sys.path.insert(0, str(root))
@@ -139,13 +179,32 @@ def start():
     import hermes_bootstrap  # noqa: F401
 
     if sys.argv[3:] == ["--test"]:
-        import unittest
+        import tempfile
 
-        os.environ["PYTHONPATH"] = os.pathsep.join(
-            x for x in sys.path if x and Path(x).is_dir()
-        )
-        tests = unittest.defaultTestLoader.discover(str(scripts / "tests"))
-        sys.exit(not unittest.TextTestRunner(verbosity=2).run(tests).wasSuccessful())
+        # The installed profile selects dependencies, but must not be the test
+        # runner's home, even during imports or before individual fixtures start.
+        with tempfile.TemporaryDirectory(prefix="fetch-tests-") as tmp:
+            home = Path(tmp).resolve()
+            profile = home / "profile"
+            profile.mkdir()
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-s",
+                    "-P",
+                    "-B",
+                    "-m",
+                    "unittest",
+                    "discover",
+                    "-s",
+                    str(scripts / "tests"),
+                    "-v",
+                ],
+                env=fixture_env(home, profile),
+                cwd=home,
+                check=False,
+            )
+            sys.exit(result.returncode)
     script, args = dispatch(sys.argv[3:])
     sys.argv = [str(scripts / script), *args]
     runpy.run_path(sys.argv[0], run_name="__main__")

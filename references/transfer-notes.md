@@ -27,3 +27,13 @@ Return: Review the new package independently of old installations. Retain privat
 macOS: partial - original pair verified on local fixtures; no claim of cross-machine deployment.
 Linux: untested - check the local Hermes runtime, POSIX tools, Git and recovery behavior independently.
 Windows: unsupported - requires POSIX locking, shell and filesystem semantics.
+
+## receiver-storage | platform | fetch-skill | 0e54271bfb3ce0ece66cf2aa678cc3df2f712ad7
+Original: New installations always created a separate Git repository even when the receiver kept a single library or no Git working tree.
+Owner input: Do not impose the author's per-skill Git convention. Keep history when a receiver chooses it. Eliminate unnecessary access, not the security scanner.
+Decision: Preserve existing standalone Git history. Install new files without a nested repository by default. Keep individual Git as an explicit option and personal review records outside the skill.
+Differences: Plain and shared-library receivers use fingerprints and provenance rather than an installed HEAD. Parent index and commits remain the owner's responsibility.
+Return: Choose one receiver for a merge. Never promise Git ancestry from a file snapshot. Do not share private approvals. Recheck setup and local policy before changing layouts.
+macOS: partial - confirmed the preceding two-agent documentation fast-forward; use disposable homes to test layout changes.
+Linux: untested - validate the current launcher, local policy, SSH and filesystem behavior on Linux before claiming support.
+Windows: unsupported - still uses POSIX locking and shell tools.

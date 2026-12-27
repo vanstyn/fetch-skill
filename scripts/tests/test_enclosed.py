@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import unittest
 from unittest.mock import patch
@@ -206,12 +207,7 @@ class Enclosed(unittest.TestCase):
 
     def test_failed_git_after_partial_or_empty_output_never_falls_back(self):
         wrapper = self.fx.fx.base / "git"
-        real = shutil.which("git")
-        wrapper.write_text(
-            '#!/bin/sh\nfor arg do\nif [ "$arg" = "$FAIL" ]; then\n'
-            '"$REAL_GIT" "$@"; exit 77\nfi\ndone\nexec "$REAL_GIT" "$@"\n'
-        )
-        wrapper.chmod(0o700)
+        real = shlex.quote(shutil.which("git", path=self.fx.fx.env["PATH"]))
         for arg in (
             "--verify",
             "ls-files",
@@ -220,14 +216,14 @@ class Enclosed(unittest.TestCase):
             "hash-object",
             "cat-file",
         ):
+            wrapper.write_text(
+                f'#!/bin/sh\nfor arg do\nif [ "$arg" = {shlex.quote(arg)} ]; then\n'
+                f'{real} "$@"; exit 77\nfi\ndone\nexec {real} "$@"\n'
+            )
+            wrapper.chmod(0o700)
             with (
                 self.subTest(arg=arg),
-                patch.dict(
-                    os.environ,
-                    REAL_GIT=real,
-                    FAIL=arg,
-                    PATH=f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}",
-                ),
+                tt.tools(self.fx.fx.env),
                 self.assertRaises(e.Stop),
             ):
                 self.peer().acquire("sample", self.dest)

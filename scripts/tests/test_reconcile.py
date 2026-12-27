@@ -124,6 +124,7 @@ class Reconcile(unittest.TestCase):
                 ",".join(names),
             ],
             check=False,
+            env=t.env,
             capture_output=True,
             text=True,
         )
@@ -182,7 +183,7 @@ class Reconcile(unittest.TestCase):
 if __name__ == "__main__" and sys.argv[1:2] == ["--fault"]:
     point, name = sys.argv[2:4]
     del sys.argv[1:4]
-    live = Path(os.environ["HERMES_HOME"]) / "skills" / name
+    live = Path(os.getenv("HERMES_HOME")) / "skills" / name
     rename = Path.rename
 
     def inject(path, target):

@@ -47,6 +47,7 @@ class Practical(unittest.TestCase):
                 "import runpy; f=runpy.run_path('calc.py')['calculate'];assert f(-1)==0 and f(3)==6",
             ],
             cwd=work,
+            env={"HOME": str(self.fx.base), "TMPDIR": str(self.fx.base)},
             check=True,
         )
         fx.git(work, "commit", "-qm", "Retain input scaling and negative clamp")

@@ -7,6 +7,20 @@ import subprocess
 import unicodedata
 from pathlib import Path
 
+import child_env
+
+SSH = [
+    "ssh",
+    "-oBatchMode=yes",
+    "-oStrictHostKeyChecking=yes",
+    "-oUpdateHostKeys=no",
+    "-oForwardAgent=no",
+    "-oForwardX11=no",
+    "-oClearAllForwardings=yes",
+    "-oConnectTimeout=12",
+    "-oRequestTTY=no",
+]
+
 
 class Stop(Exception):
     """Only sanitized, actionable diagnostics go to the caller."""
@@ -34,7 +48,7 @@ def command(args, *, cwd=None, data=None, env=None, ok=(0,), limit=120, label=No
             input=data if data is not None else b"",
             capture_output=True,
             timeout=limit,
-            env=env,
+            env=child_env.base() if env is None else env,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Stop(f"{label or args[0]}: {type(exc).__name__}") from exc
@@ -59,9 +73,14 @@ def command(args, *, cwd=None, data=None, env=None, ok=(0,), limit=120, label=No
     return out
 
 
+def check_hooks(p):
+    # A relative hooksPath can make published files into hooks, even without
+    # a checkout. Inspect effective config in the owning repo; never override it.
+    configured = git(p, "config", "--includes", "--get", "core.hooksPath", ok=(0, 1))
+    check(configured.returncode == 1, "configured core.hooksPath; review manually")
+
+
 def git(p, *args, person=False, ssh=None, **kw):
-    # A relative hooksPath can turn incoming files into hooks during checkout.
-    # Check each staging write in its own repo/config context; never disable hooks.
     if args[0] in {
         "add",
         "apply",
@@ -76,26 +95,25 @@ def git(p, *args, person=False, ssh=None, **kw):
         "update-ref",
         "write-tree",
     }:
-        configured = git(
-            p, "config", "--includes", "--get", "core.hooksPath", ok=(0, 1)
-        )
-        check(configured.returncode == 1, "configured core.hooksPath; review manually")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    # The caller's repository / injected Git command settings must not redirect writes.
-    for key in ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"):
-        if key in os.environ:
-            env[key] = os.environ[key]
+        check_hooks(p)
+    # Peer supplies SSH options even for file and HTTPS endpoints. Only the
+    # actual SSH transport needs a socket, never the preceding config probe.
+    use_ssh = (
+        args[0] in {"fetch", "ls-remote"}
+        and "--" in args[:-1]
+        and child_env.ssh_source(args[args.index("--") + 1])
+    )
+    env = child_env.git(use_ssh=use_ssh)
     env.update(
         GIT_TERMINAL_PROMPT="0",
         GIT_NO_REPLACE_OBJECTS="1",
+        GIT_NO_LAZY_FETCH="1",
         GIT_OPTIONAL_LOCKS="0",
         GIT_ALLOW_PROTOCOL="file:ssh:https:http",
-        GIT_SSH_COMMAND=shlex.join(
-            ssh or ["ssh", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes"]
-        ),
+        GIT_SSH_COMMAND=shlex.join(ssh or SSH),
     )
     if person:
-        name = os.getenv("PULL_SKILL_AGENT_NAME") or (
+        name = child_env.getenv("PULL_SKILL_AGENT_NAME") or (
             text(p, "config", "user.name") + "'s Hermes"
         )
         check(

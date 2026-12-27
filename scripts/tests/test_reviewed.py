@@ -86,8 +86,8 @@ class Review(unittest.TestCase):
             policy.history(a, tip)
         with patch.object(
             policy,
-            "RECEIPTS",
-            {("sample", name): (e.digest(sample), "embedded_private_key")},
+            "local_receipts",
+            return_value={("sample", name): (e.digest(sample), "embedded_private_key")},
         ):
             approved = policy.reviewed("sample", payload, payload)
             policy.history(a, tip, approved)
