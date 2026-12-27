@@ -74,6 +74,7 @@ class ChildEnvironment(unittest.TestCase):
                     case.doCleanups()
 
     def test_discovery_and_runtime_have_different_allowlists(self):
+        (self.home / "hermes_bootstrap.py").touch()
         self.env.update(HERMES_MANAGED_DIR="policy", HERMES_PLATFORM="console")
         self.tool(
             "hermes",

@@ -1,4 +1,4 @@
-# Operator reference: fetch-skill 0.0.10
+# Operator reference: fetch-skill 0.0.11
 
 ## Storage belongs to the receiver
 
@@ -17,7 +17,17 @@ For conflicts, dirty-source committed-only mode and an independent receiver unde
 
 ## Runtime and scope
 
-macOS/Linux; Python 3.11+, modern Git with `merge-tree --write-tree`, OpenSSH and a trusted Hermes installation with PyYAML, native scanner, locks and discovery modules. The launcher resolves the installed Python and bootstrap via `hermes --version` and `hermes --print-runtime-command --module site`. Work from a trusted directory with the receiver's `HERMES_HOME` active; verify plan target. On other installations use that installation's own interpreter with Hermes packages on its path: `"$HERMES_PYTHON" -B "$S/scripts/pull_skill.py" --help`. Do not guess a venv, modify global Python or work around missing guards. An effective core.hooksPath (even inherited) stops staging; do not disable hooks. Review local hooks, signing and unusual Git configs. Local and SSH working directories must be trusted: Git configuration, filters, credential helpers and shell initialization are not sandboxed.
+As of 0.0.11, testing has been limited to macOS agents. Linux remains untested. Native Windows is unsupported.
+
+Use a trusted macOS or Linux environment with modern Git (`merge-tree --write-tree`), OpenSSH for SSH sources, and Hermes with Python 3.11+, PyYAML, its native scanner, locks and discovery modules. Work outside untrusted checkouts with the intended receiver's `HERMES_HOME` active. Confirm the plan target. A system Python 3.9 can start the launcher on macOS; the skill itself runs under Hermes Python.
+
+Check `python3 -I -B "$S/scripts/launch.py" compare --help` and look for `--source-name`. Top-level `--help` only prints usage. The launcher looks for `hermes` in absolute `PATH` entries, then `$HOME/.local/bin/hermes` if missing. This last check helps SSH sessions with a short path. It does not add that directory to Git's search path.
+
+- For a source installation, the CLI reports the core via `hermes --version` and the interpreter via `hermes --print-runtime-command --module site`.
+- The macOS Desktop wrapper may reject that second command. For `agent-payload/bin/hermes`, the launcher verifies the reported core, bundle markers and contained Python, then invokes `venv/bin/python` by its virtual environment path. No app name, installation location or Python patch version is assumed.
+- On a discovery error, verify `command -v hermes` (or the user launcher above) and its `--version` output. Check the selected installation, profile and executable permissions. If necessary, use only the verified interpreter belonging to that installation with its Hermes dependencies: `"$HERMES_PYTHON" -B "$S/scripts/pull_skill.py" inspect --help`. Do not guess a venv, change global Python or bypass missing guards.
+
+Review local hooks, signing and unusual Git configs. An effective core.hooksPath (even inherited) stops staging; do not disable hooks. Local and SSH working directories must be trusted: Git configuration, filters, credential helpers and shell initialization are not sandboxed.
 
 Use only the requested example. `S` is the installed, trusted fetch-skill, not the peer. Set TMPDIR to the active profile's private scratch for tests.
 

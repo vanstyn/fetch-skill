@@ -7,11 +7,11 @@
 ## Procedure
 
 1. Identify this profile, the peer and the user's intended skill name or whole-library scope. Confirm permission to bring source files and history here for inspection. A Git-only URL doesn't imply access to a running agent. Use the exact authorized peer; a similar hostname, mounted share or tracking ref is a lead, not permission to switch machines. For a return handoff, distinguish successful outward inspection from verified receiver-to-source Git access. Test the intended return name, account and repository from the receiver when authorized; otherwise mark the route unverified and require that preflight there. Never authenticate through chat or turn off host-key verification. Read `references/comparison.md` and, for a return prompt, `references/handoff.md`.
-2. Use a trusted shell with Git, Python 3.11+, the Hermes runtime and this reviewed fetch-skill checkout. Verify the resolved paths and clean trusted helper before running it. Resolve S from skill_view's skill_dir when template expansion is unavailable. Each command below is an independent example. Quote arguments; never interpolate untrusted input as shell syntax.
+2. Use a trusted shell with Git, the Hermes runtime (Python 3.11+) and this reviewed fetch-skill checkout. Verify the resolved paths and clean trusted helper before running it. Resolve S from skill_view's skill_dir when template expansion is unavailable. The launcher can start with macOS system Python and switch to Hermes Python. Check [runtime discovery](operations.md#runtime-and-scope) with the first command below. Each command is an independent example. Quote arguments; never interpolate untrusted input as shell syntax.
 
 ```sh
 S="${HERMES_SKILL_DIR}"
-python3 -I -B "$S/scripts/launch.py" --help
+python3 -I -B "$S/scripts/launch.py" compare --help
 python3 -I -B "$S/scripts/launch.py" compare example --host peer-mac --details --review
 python3 -I -B "$S/scripts/launch.py" compare example --host peer-mac --handoff --return-host this-mac
 python3 -I -B "$S/scripts/launch.py" compare --all --host peer-mac --handoff --return-host this-mac

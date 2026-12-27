@@ -139,6 +139,76 @@ def fixture_env(home, profile):
     }
 
 
+def runtime_error(reason):
+    raise SystemExit(
+        f"fetch-skill: {reason}. Check the trusted launcher with hermes --version; "
+        "see Runtime and scope in references/operations.md."
+    )
+
+
+def discover(env):
+    """Select one trusted Hermes installation, never a venv from the working directory."""
+    import shutil
+
+    # Noninteractive SSH shells often omit the per-user launcher directory.
+    # Search it only for Hermes, never add it to the child Git/SSH PATH.
+    cli = shutil.which("hermes", path=env["PATH"])
+    home = env.get("HOME")
+    if not cli and home and Path(home).is_absolute():
+        cli = shutil.which(str(Path(home) / ".local/bin/hermes"))
+    if not cli:
+        runtime_error("Hermes not found on PATH or in the user's local bin directory")
+    wrapper = Path(cli).resolve(strict=True)
+
+    def read(*args):
+        return subprocess.check_output(
+            [cli, *args],
+            text=True,
+            timeout=30,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+
+    roots = re.findall(r"^Install directory: (.+)$", read("--version"), re.MULTILINE)
+    if len(roots) != 1 or not Path(roots[0]).is_absolute():
+        runtime_error("expected one absolute Hermes install directory")
+    core = Path(roots[0]).resolve(strict=True)
+    bootstrap = core / "hermes_bootstrap.py"
+    if not bootstrap.is_file() or bootstrap.is_symlink():
+        runtime_error("Hermes bootstrap missing or redirected")
+    payload = wrapper.parent.parent
+    if payload.name == "agent-payload" and wrapper == payload / "bin/hermes":
+        # Desktop's sealed wrapper doesn't implement --print-runtime-command.
+        # Require the core and venv to belong to this very same payload. Keep
+        # the venv path at exec time: resolving its Python symlink loses the venv.
+        python = payload / "venv/bin/python"
+        markers = (payload / "manifest.json", payload / "venv/pyvenv.cfg")
+        if not (
+            core == payload / "hermes-agent"
+            and all(p.is_file() and p.resolve() == p for p in markers)
+            and python.parent.resolve() == python.parent
+            and python.resolve().is_relative_to(payload)
+        ):
+            runtime_error("incomplete or mismatched Hermes Desktop bundle")
+    else:
+        command = json.loads(read("--print-runtime-command", "--module", "site"))
+        if (
+            not isinstance(command, list)
+            or not command
+            or not isinstance(command[0], str)
+        ):
+            runtime_error("invalid Hermes runtime command")
+        python = Path(command[0])
+    if (
+        not python.is_absolute()
+        or not python.is_file()
+        or not os.access(python, os.X_OK)
+    ):
+        runtime_error("Hermes did not provide an executable Python path")
+    return python, core
+
+
 def start():
     scripts = Path(__file__).resolve().parent
     if sys.argv[1:] in ([], ["--help"], ["-h"]):
@@ -150,46 +220,41 @@ def start():
         import child_env
 
         env = child_env.discovery()
-
-        def read(*args):
-            return subprocess.check_output(
-                ["hermes", *args],
-                text=True,
-                timeout=30,
-                env=env,
-                stdin=subprocess.DEVNULL,
-            )
-
-        core = re.search(r"^Install directory: (.+)$", read("--version"), re.MULTILINE)
-        if not core:
-            raise SystemExit(
-                "Cannot locate Hermes. See references/operations.md and references/compare.md for direct commands."
-            )
-        python = json.loads(read("--print-runtime-command", "--module", "site"))[0]
-        if not Path(python).is_absolute():
-            raise SystemExit("Expected absolute Hermes Python")
         if sys.argv[1:] != ["--test"]:
             script, args = dispatch(sys.argv[1:])
-            env = child_env.runtime(args, compare=script == "compare_skill.py")
-        os.execve(
-            python,
-            [
+        try:
+            python, core = discover(env)
+            if sys.argv[1:] != ["--test"]:
+                env = child_env.runtime(args, compare=script == "compare_skill.py")
+            argv = [
                 python,
                 "-I",
                 "-B",
                 str(Path(__file__).resolve()),
                 "--runtime",
-                core[1],
-                *sys.argv[1:],
-            ],
-            env,
-        )
-    root = Path(sys.argv[2]).resolve(strict=True)
-    sys.path.insert(0, str(root))
-    sys._hermes_pin_default_home = True
+                str(core),
+            ]
+            os.execve(python, [*argv, *sys.argv[1:]], env)
+        except subprocess.TimeoutExpired:
+            runtime_error("Hermes runtime discovery timed out")
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError):
+            runtime_error("cannot discover or start the installed Hermes Python")
+    if len(sys.argv) < 4 or not Path(sys.argv[2]).is_absolute():
+        runtime_error("incomplete internal runtime arguments")
+    if sys.version_info < (3, 11):  # noqa: UP036 - recheck the discovered interpreter
+        runtime_error("Hermes requires Python 3.11 or later for this skill")
     import runpy
 
-    import hermes_bootstrap  # noqa: F401
+    try:
+        root = Path(sys.argv[2]).resolve(strict=True)
+        sys.path.insert(0, str(root))
+        sys._hermes_pin_default_home = True
+        import hermes_bootstrap
+
+        if Path(hermes_bootstrap.__file__).resolve() != root / "hermes_bootstrap.py":
+            runtime_error("wrong Hermes bootstrap module")
+    except (OSError, ImportError, RuntimeError, ValueError):
+        runtime_error("Hermes bootstrap failed")
 
     if sys.argv[3:] == ["--test"]:
         import tempfile
