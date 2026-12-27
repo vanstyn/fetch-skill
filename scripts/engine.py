@@ -243,6 +243,10 @@ def ancestor(p, a, b):
 
 def save(p, message):
     tree = text(p, "write-tree")
+    if (core := child_env.getenv("PULL_SKILL_MODEL_CORE")) is not None:
+        # Keep existing snapshot/scope trailers in the same final block.
+        gap = "\n" if "\n\nPull-Skill-" in message else "\n\n"
+        message = f"[AI] {message.rstrip()}{gap}Co-Authored-By: Hermes/{core}"
     git(p, "commit", "-qm", message, person=True)
     check(text(p, "rev-parse", "HEAD^{tree}") == tree, "hook changed reviewed tree")
     return oid(p)

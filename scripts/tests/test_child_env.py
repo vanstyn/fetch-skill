@@ -146,7 +146,11 @@ if [ -n "${SSH_AUTH_SOCK-}" ]; then echo agent; else echo local; fi
             fixture.env["PULL_SKILL_MODEL_CORE"] = core
             (repo / "change").write_text(core)
             fx.git(repo, "add", "change")
-            engine.save(repo, "receiver change")
+            engine.save(repo, "receiver change\n\nPull-Skill-Scope: local")
+            self.assertEqual(
+                fx.git(repo, "log", "-1", "--format=%B"),
+                f"[AI] receiver change\n\nPull-Skill-Scope: local\nCo-Authored-By: Hermes/{core}",
+            )
             self.assertEqual(
                 fx.git(repo, "log", "-1", "--format=%an|%ae|%cn|%ce"),
                 f"Fixture User|fixture@example.invalid|Fixture User (Hermes/{core})|",
@@ -157,6 +161,10 @@ if [ -n "${SSH_AUTH_SOCK-}" ]; then echo agent; else echo local; fi
                 engine.git(repo, "var", "GIT_COMMITTER_IDENT", person=True)
         del fixture.env["PULL_SKILL_MODEL_CORE"]
         fixture.env["PULL_SKILL_AGENT_NAME"] = "Legacy Agent"
+        (repo / "change").write_text("plain")
+        fx.git(repo, "add", "change")
+        engine.save(repo, "ordinary receiver")
+        self.assertEqual(fx.git(repo, "log", "-1", "--format=%B"), "ordinary receiver")
         self.assertIn(
             "Legacy Agent <local@example.invalid>",
             engine.text(repo, "var", "GIT_COMMITTER_IDENT", person=True),

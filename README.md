@@ -28,4 +28,10 @@ Copy this repository’s reviewed files into `fetch-skill/` under your active He
 
 Requires Python 3.11+ and modern Git, even for plain folders. Tested on macOS. See [setup and storage options](references/operations.md).
 
+## Development
+
+Henry Van Styn designed this software and directed its development. AI coding agents wrote the implementation under his direction.
+
+`[AI]` marks agent-written changes. The commit’s `Co-Authored-By:` line repeats the agent and model shown in the Git committer field.
+
 [MIT License](LICENSE)
