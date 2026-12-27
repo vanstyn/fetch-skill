@@ -4,7 +4,7 @@ Use `fetch-skill` to pull a skill from another Hermes agent, a folder or a repos
 
 I run several Hermes agents. Usually I just want a change I made on one machine to be available on another. Sometimes both agents have improved the same skill and I want to keep parts of each version. I've been using `fetch-skill` to bring my own copies back together, so I'm sharing it.
 
-**In development (`0.0.11`).** This is new. I've only tested it on macOS agents so far.
+**In development (`0.0.12`).** This is new. I've only tested it on macOS agents so far.
 
 ## Install
 
@@ -49,17 +49,21 @@ Say you improved `daily-brief` on your desktop and want the update on your lapto
 
 Replace `daily-brief` with your skill's name and `desktop` with the SSH host name or alias your laptop uses. SSH between agents is the main use case I had in mind. The desktop doesn't need `fetch-skill` just to supply a skill. If Hermes doesn't see `fetch-skill` after installation, start a new chat.
 
-You don't need to ask for a comparison first. `fetch-skill` checks what you already have and what else the skill needs.
+**Asking for the pull is enough.** `fetch-skill` checks your copy and its dependencies first. If there's no decision to make, it finishes the pull without asking you to approve it again.
 
 - **Already up to date?** If the skill and its dependencies match, there's nothing to install.
-- **New skill or straightforward update?** Hermes shows you what it would install or change. Once you approve the plan, it applies the changes here and checks the result. New skills normally arrive as ordinary files.
-- **Both copies changed?** Hermes explains the differences, lays out your options and recommends a way forward. If there's a choice to make, it asks you. You can keep your version, take a particular change, combine parts of both, suggest a different solution or stop. If it can't establish what changed or protect local edits, it stops rather than guessing which copy is newer.
+- **New skill or straightforward update?** Hermes installs or updates the skill here, checks the result and tells you what changed. New skills normally arrive as ordinary files.
+- **Both copies changed?** If the changes fit together cleanly and there's no choice about behavior, Hermes can merge them here. If they conflict, it explains the difference, recommends an option and asks what you want to keep. You can suggest your own solution or leave the copies alone.
+
+A request for one skill doesn't authorize replacing uncommitted work, adding other skills or changing which account a skill uses. If there's a problem, Hermes should tell you exactly what needs attention. If you only want to see what would happen, ask it to **compare** instead of pull.
 
 You can also give it a local or mounted directory, a GitHub repository or another supported repository URL:
 
-> Use `fetch-skill` to pull `daily-brief` from `/shared/skills/daily-brief`.
+> Use `fetch-skill` to pull `daily-brief` from `/shared/daily-brief`.
 
 > Use `fetch-skill` to pull `daily-brief` from `https://github.com/OWNER/daily-brief.git`.
+
+If you run the helper directly, `pull NAME` can now install immediately. Older versions only showed a plan. Use `inspect NAME` or `pull NAME --dry-run` for a preview.
 
 ## Get the merged version back to the other agent
 
@@ -69,7 +73,7 @@ That's why it's called `fetch-skill`: the agent you ask pulls the skill and does
 
 > Use `fetch-skill` to pull `daily-brief` from `laptop`.
 
-The desktop now needs `fetch-skill` and SSH access to the laptop. Review the update there and check that the report includes both the forecast and the calendar. The idea is to merge once and pull the tested result back, not to have two agents independently work out the same merge. If the desktop has changed again, review those differences first.
+The desktop now needs `fetch-skill` and SSH access to the laptop. The same rule applies on the return trip: a straightforward update needs no second yes. Check that the report includes both the forecast and the calendar. The idea is to merge once and pull the tested result back, not to have two agents independently work out the same merge. If the desktop has changed again, Hermes checks those differences before updating it.
 
 ## When you want more control
 

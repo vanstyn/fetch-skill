@@ -14,7 +14,8 @@ USAGE = """fetch-skill: compare or pull on this receiver. No push.
   launch.py consolidate LOCAL URI --source-name OTHER --decisions FILE [--draft PATH]
   launch.py split [--leave-extras] [--replay PLANID | --fresh PLANID]   local rehearsal only
   launch.py inspect NAME|--all URI [options]    review a pull plan
-  launch.py pull NAME|--all URI [options]       inspect unless approved
+  launch.py pull NAME URI [--expect-plan ID]   apply a routine pull; stop at decisions
+  launch.py pull NAME|--all URI --dry-run      plan only
   launch.py pull NAME|--all URI --approve ID --select NAMES [options]
   launch.py --test                              disposable fixtures
 
@@ -109,7 +110,9 @@ def dispatch(argv):
         flags = {a.split("=", 1)[0] for a in args}
         if ("--approve" in flags) != ("--select" in flags):
             raise SystemExit("Applying a plan requires both --approve and --select")
-        if "--approve" not in flags:
+        if "--approve" not in flags and flags.intersection(
+            {"--review", "--work-copy", "--reconcile", "--diagnose-enclosing"}
+        ):
             mode = "inspect"
     return "pull_skill.py", [mode, *args]
 

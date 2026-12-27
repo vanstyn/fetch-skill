@@ -477,7 +477,9 @@ def plan(ctx, opt):
             row.get("findings")
             or row.get("consolidation")
             or row.get("library_head")
-            or row.get("changes")
+            # A file delta alone is not a decision. UPDATE_FILES already
+            # requires a verified, unchanged receiver and matching source.
+            or (row.get("changes") and row["action"] != "UPDATE_FILES")
             or row.get("commit_only")
             or row.get("enclosing")
             or row.get("resolution")
@@ -546,9 +548,96 @@ def plan(ctx, opt):
     return result
 
 
+def dependency_scope(rows, selected):
+    # Retaining an identical dependency still requires its own dependencies.
+    # Visit each satisfied node once, but report every unsatisfied edge.
+    skipped = []
+    pending = deque(selected)
+    seen = set(selected)
+    while pending:
+        n = pending.popleft()
+        for dep, kind in rows[n].get("links", {}).items():
+            if dep in seen or (
+                kind in ("optional", "related") and not rows[dep].get("behind")
+            ):
+                continue
+            if rows[dep]["action"] == "IDENTICAL":
+                seen.add(dep)
+                pending.append(dep)
+            else:
+                skipped.append((n, dep, kind))
+    return seen, skipped
+
+
+def routine_stop(report, opt, scope, skipped):
+    """Only the named skill is in scope. A pin checks freshness, not permission."""
+    if opt.all:
+        return "Choose which skills to install from this library."
+    row = report["rows"][opt.name]
+    if row["action"] not in {
+        "INSTALL",
+        "IMPORTED",
+        "UPDATE_FILES",
+        "FAST_FORWARD",
+        "MERGED",
+        "IDENTICAL",
+        "LOCAL_AHEAD",
+    }:
+        return row.get("reason") or "Review the proposed action: " + row["action"]
+    # Never turn an exception flag or a partial manual selection into consent.
+    if any(
+        (
+            opt.confirm,
+            opt.accept_skips,
+            opt.extra,
+            opt.adopt,
+            opt.adopt_input,
+            opt.commit_local,
+            opt.adapt,
+            opt.resolved,
+            opt.review_baseline,
+            opt.document_platform,
+            opt.independent_receiver,
+            opt.from_library,
+            opt.working_file,
+            opt.committed_source,
+            opt.allow_http,
+        )
+    ):
+        return "Review the requested exception and select the exact plan."
+    if (
+        row["layout"] not in ("files", "independent")
+        or row["review_required"]
+        or row.get("scan") != "safe"
+    ):
+        return "Review the named skill's ownership, settings or safety findings."
+    # Equality cannot prove an unsupported constraint, even on a second edge
+    # to an already visited skill. This is a review decision, not a skip.
+    for n in scope:
+        if "constraint-review" in report["rows"][n].get("links", {}).values():
+            return "Review dependency constraints before pulling."
+    if row.get("dependency_review") or skipped:
+        return "Resolve missing, changed or flagged dependencies before pulling."
+    return None
+
+
 def selection(report, opt):
-    check(opt.approve == report["id"], "plan changed or not approved; inspect again")
+    """Return the publication list and the names its authorization relies on."""
     rows = report["rows"]
+    if opt.approve is None:
+        selected = [] if opt.all else [opt.name]
+        scope, skipped = dependency_scope(rows, selected)
+        reason = routine_stop(report, opt, scope, skipped)
+        if reason:
+            root = report["rows"].get(opt.name, {})
+            blocked = root.get("action") in ("BLOCKED", "UNAVAILABLE")
+            report.update(
+                status="BLOCKED" if blocked else "DECISION_REQUIRED", reason=reason
+            )
+            return None
+        report.update(skipped_requirements=[], authorization="named_pull")
+        return selected, sorted(scope)
+    check(opt.approve == report["id"], "plan changed or not approved; inspect again")
     selected = sorted(set(opt.select.split(",")))
     check(
         not opt.independent_receiver or selected == [opt.name],
@@ -576,7 +665,7 @@ def selection(report, opt):
     for n in selected:
         row = rows[n]
         check(
-            not row["review_required"] or n in opt.confirm,
+            not (row["review_required"] or row.get("changes")) or n in opt.confirm,
             "review bindings/owner/scan and explicitly confirm " + n,
         )
         if row.get("consolidation"):
@@ -589,29 +678,13 @@ def selection(report, opt):
                     n in opt.keep_library,
                     "decide enclosing ownership first; --keep-library leaves the parent in place",
                 )
-    # Retaining an identical dependency still requires its own dependencies.
-    # Visit each satisfied node once, but report every unsatisfied edge.
-    skipped = []
-    pending = deque(selected)
-    seen = set(selected)
-    while pending:
-        n = pending.popleft()
-        for dep, kind in rows[n].get("links", {}).items():
-            if dep in seen or (
-                kind in ("optional", "related") and not rows[dep].get("behind")
-            ):
-                continue
-            if rows[dep]["action"] == "IDENTICAL":
-                seen.add(dep)
-                pending.append(dep)
-            else:
-                skipped.append((n, dep, kind))
+    _, skipped = dependency_scope(rows, selected)
     check(
         not skipped or opt.accept_skips,
         "unresolved or older dependencies; review before --accept-skips",
     )
     report["skipped_requirements"] = skipped
-    return selected
+    return selected, selected
 
 
 def store(path, data):
@@ -633,7 +706,10 @@ def publish(ctx, opt, report, state):
     from tools.skill_manager_tool import _skill_mutation_locks
 
     peer, root, work, local = ctx
-    selected = selection(report, opt)
+    choice = selection(report, opt)
+    if choice is None:
+        return
+    selected, guarded = choice
     rows = report["rows"]
     base = state / "transactions"
     check(
@@ -641,7 +717,7 @@ def publish(ctx, opt, report, state):
         "linked transaction state",
     )
     base.mkdir(exist_ok=True)
-    with (state / "lock").open("a") as lock, _skill_mutation_locks(selected):
+    with (state / "lock").open("a") as lock, _skill_mutation_locks(guarded):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for f in base.glob("*/journal.json"):
             check(
@@ -651,11 +727,19 @@ def publish(ctx, opt, report, state):
         check(catalog(root) == local, "catalog changed; inspect again")
         backup = base / uuid.uuid4().hex
         steps = []
-        for n in selected:
+        for n in guarded:
             row = rows[n]
             d = destination(root, row["path"])
             policy.receiver_guard(n, d, root, row)
+            # The guard records bundled ownership rather than rejecting it.
+            if opt.approve is None:
+                check(not row.get("owner"), "receiver ownership changed; inspect again")
             check(row["before"] == stamp(d), "concurrent edit; inspect again")
+            if n not in selected:
+                # A retained dependency is evidence, never an install candidate.
+                layout.recheck(root, d, row, n, opt)
+                peer.recheck(n)
+                continue
             check(
                 not any(
                     other in d.parents or d in other.parents for _, other, _ in steps
@@ -680,6 +764,9 @@ def publish(ctx, opt, report, state):
             if row["action"] not in ("IDENTICAL", "LOCAL_AHEAD"):
                 steps.append((n, d, stamp(work / n)))
             row["candidate"] = row["snapshot"] if row.get("snapshot") else oid(work / n)
+        if not steps and opt.approve is None:
+            report.update(selected=selected, status="UNCHANGED")
+            return
         backup.mkdir()
         originals = backup / "original"
         displaced_root = backup / "displaced"
@@ -897,7 +984,11 @@ def parser():
     )
     ap.add_argument("--accept-skips", action="store_true")
     ap.add_argument("--approve")
-    ap.add_argument("--select", default="")
+    ap.add_argument("--select")
+    ap.add_argument(
+        "--expect-plan",
+        help="require this exact inspection ID for a routine pull; grants no exceptions",
+    )
     review = ap.add_mutually_exclusive_group()
     review.add_argument("--review", action="store_true")
     review.add_argument("--work-copy", action="store_true")
@@ -909,6 +1000,20 @@ def main():
     os.umask(0o077)
     opt = parser().parse_args()
     check(bool(opt.name) != opt.all, "supply one skill or --all")
+    check((opt.source or opt.host or "").strip(), "--source or --host cannot be blank")
+    if opt.approve is not None or opt.select is not None:
+        check(opt.approve and opt.select, "supply both --approve ID and --select NAMES")
+    if opt.expect_plan is not None:
+        check(
+            opt.op == "pull" and not opt.all and opt.approve is None,
+            "--expect-plan is for a single routine pull",
+        )
+    if (
+        opt.op == "pull"
+        and opt.approve is None
+        and (opt.review or opt.work_copy or opt.reconcile or opt.diagnose_enclosing)
+    ):
+        opt.op = "inspect"
     reconcile.validate(opt)
     check(
         opt.adopt_input is None
@@ -1004,6 +1109,8 @@ def main():
         )
         ctx = peer, root, work, catalog(root)
         report = plan(ctx, opt)
+        if opt.expect_plan is not None:
+            check(opt.expect_plan == report["id"], "plan changed; inspect again")
         if opt.review or opt.work_copy:
             check(opt.op == "inspect", "--review is inspection only")
             out = Path(tempfile.mkdtemp(prefix="review-", dir=state))

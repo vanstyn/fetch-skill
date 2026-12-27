@@ -1,8 +1,19 @@
-# Operator reference: fetch-skill 0.0.11
+# Operator reference: fetch-skill 0.0.12
+
+## A named pull is an instruction to act
+
+`pull NAME` inspects and applies a routine transfer in one invocation. Use `inspect NAME`, `compare NAME` or `pull NAME --dry-run` to preview without installing. When you already inspected a candidate, pass `--expect-plan ID` with the same source and options. This checks freshness without asking the owner for another yes. A different plan invalidates the pin. Never drop a failed pin and retry blindly.
+
+- `COMMITTED`: check the installation and report the result. The receiver can install, update an unchanged file snapshot from its verified source, fast-forward or complete a clean merge. No additional skills are selected automatically.
+- `UNCHANGED`: the receiver already matches or is ahead. Nothing was replaced. Report which case applies.
+- `DECISION_REQUIRED`: no publication. Explain the particular choice, such as scope, binding, dependency, migration, shared ownership or security exception. Keep bulk and special operations on the explicit selection path.
+- `BLOCKED` or an error: no successful transfer. Explain the blocker; protect existing work and check the journal if publication was interrupted. Never escalate trust or force a retry.
+
+A successful process exit can still carry a decision or blocker. For a decision that needs explicit authorization, match the exact plan and selected names with `--approve ID --select NAMES`. On that explicit selection path, include `--confirm NAME` for each reviewed exception or changed file snapshot. Don't switch a routine named pull to this path just to confirm it. A version constraint that the helper can't evaluate needs review even if the two installed copies of a dependency are identical.
 
 ## Storage belongs to the receiver
 
-Git is a transport and private inspection tool. It does not have to manage the installed files. Start with `inspect NAME --host HOST` and check `rows[NAME].layout` before asking for approval. Repeat the same source and layout options on apply. Never infer a preference from the source.
+Git is a transport and private inspection tool. It does not have to manage the installed files. Start with `inspect NAME --host HOST` and check `rows[NAME].layout` before applying a change. Repeat the same source and layout options on apply. Never infer a preference from the source.
 
 - **Default (`--layout auto`):** keep existing standalone Git installations; new or ordinary unversioned destinations use files. `--layout files` explicitly refuses to replace an existing repository. Neither files mode nor shared-library mode creates a permanent repository, stages changes, or requires a configured author. Git is still required for private staging. Incoming Git history is inspected, not installed. `source` identifies the incoming commit or payload, not an installed commit.
 - **Files:** `INSTALL`, `IDENTICAL` or `UPDATE_FILES`. Check `snapshot` against `installed_snapshot` (file contents and executable bits). Updates require a proven baseline: matching files from a completed transaction for the same locator and source path. With Git history available, require descendant history, including the enclosing revision for a Git URL subtree. Directory-backed `--from-library` does not fetch parent history; check the exact owner-approved revision and payload, not a claim of fast-forward. Any unrecognized difference requires separate preservation and reconciliation, never a forced overwrite. A source change is not permission to delete local edits. Show additions, changes and removals. Retain the transaction records; removing them can lose update provenance. `--review` or `--work-copy` produces ordinary files here, never a development repository.
@@ -17,7 +28,7 @@ For conflicts, dirty-source committed-only mode and an independent receiver unde
 
 ## Runtime and scope
 
-As of 0.0.11, testing has been limited to macOS agents. Linux remains untested. Native Windows is unsupported.
+As of 0.0.12, testing has been limited to macOS agents. Linux remains untested. Native Windows is unsupported.
 
 Use a trusted macOS or Linux environment with modern Git (`merge-tree --write-tree`), OpenSSH for SSH sources, and Hermes with Python 3.11+, PyYAML, its native scanner, locks and discovery modules. Work outside untrusted checkouts with the intended receiver's `HERMES_HOME` active. Confirm the plan target. A system Python 3.9 can start the launcher on macOS; the skill itself runs under Hermes Python.
 
