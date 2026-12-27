@@ -25,8 +25,22 @@ import supplements
 from engine import Stop, check, git, text
 
 
-def options():
-    parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
+def options(build=False):
+    parser = argparse.ArgumentParser(
+        allow_abbrev=False,
+        description="Prepare a private draft or package, never install."
+        if build
+        else __doc__,
+    )
+    if build:
+        parser.add_argument(
+            "--decisions",
+            required=True,
+            help="owner-reviewed JSON, see references/consolidation.md",
+        )
+        parser.add_argument(
+            "--draft", help="seal the reviewed draft from this exact comparison"
+        )
     parser.add_argument("name", nargs="?")
     parser.add_argument("--all", action="store_true")
     src = parser.add_mutually_exclusive_group(required=True)
@@ -39,6 +53,23 @@ def options():
     parser.add_argument("--subdir")
     parser.add_argument("--allow-http", action="store_true")
     parser.add_argument("--details", action="store_true")
+    parser.add_argument(
+        "--source-name",
+        help="compare an explicit pair by separate names; no automatic transfer",
+    )
+    parser.add_argument(
+        "--from-library",
+        metavar="PEER_HEAD",
+        help="read only this committed subtree at the exact enclosing revision",
+    )
+    parser.add_argument(
+        "--local-library", metavar="LOCAL_HEAD", help="pinned local library counterpart"
+    )
+    parser.add_argument(
+        "--personal-peer",
+        action="store_true",
+        help="explicitly trusted directory source for --from-library",
+    )
     parser.add_argument(
         "--diagnose-enclosing",
         action="store_true",
@@ -60,6 +91,15 @@ def options():
     parser.add_argument("--return-hermes-home")
     parser.add_argument("--handoff", action="store_true")
     opt = parser.parse_args()
+    if build:
+        check(
+            opt.name
+            and opt.source_name
+            and opt.decisions
+            and opt.draft != ""
+            and not opt.review,
+            "consolidate requires an exact pair, decisions and no --review",
+        )
     opt.compare_empty = (
         True  # Unlike an install, a valid empty peer library is meaningful.
     )
@@ -728,6 +768,8 @@ def local_work(row, name):
 
 
 def report(opt):
+    import consolidate
+    import layout
     from hermes_constants import get_hermes_home
 
     for module, name in (
@@ -752,6 +794,16 @@ def report(opt):
     scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(prefix="compare-", dir=scratch) as d:
         work = Path(d)
+        if getattr(opt, "source_name", None) is not None:
+            return consolidate.pair(opt, work, root)
+        check(
+            not any(
+                getattr(opt, k, None) is not None
+                for k in ("from_library", "local_library")
+            )
+            and not getattr(opt, "personal_peer", False),
+            "paired library review requires --source-name",
+        )
         if opt.diagnose_enclosing:
             item = continuity.diagnose(opt, work, root)
             result = {
@@ -790,6 +842,7 @@ def report(opt):
             else [s.name_ok(opt.name)]
         )
         rows = {}
+        signals = {}
         for n in names:
             if n in rows:
                 continue
@@ -835,6 +888,38 @@ def report(opt):
                 if opt.review:
                     review(rows[n], first[1], second[1], scratch, n)
                 transfer_review(p, first[1], second[1], rows[n], opt.peer_os)
+                row = rows[n]
+                if (
+                    opt.all
+                    and not row["blockers"]
+                    and row["relation"] in {"LOCAL_ONLY", "REMOTE_ONLY"}
+                ):
+                    signals[n] = consolidate.signatures(
+                        p, *(first if first[1] else second)
+                    )
+                outgoing = consolidate.impact(first[1], n, peer.items, False)
+                incoming = consolidate.impact(
+                    second[1], n, here.items, layout.managed(root)
+                )
+                if first[1].get(consolidate.RECORD) != second[1].get(
+                    consolidate.RECORD
+                ):
+                    if row["relation"] == "LOCAL_AHEAD":
+                        impact = outgoing
+                    elif row["relation"] == "REMOTE_AHEAD":
+                        impact = incoming
+                    else:
+                        impact = incoming or outgoing
+                    row["next"] = "STOP"
+                    if impact:
+                        row["consolidation"] = impact
+                        row["reason"] = (
+                            "review the consolidation record and ask this receiver; no automatic handoff"
+                        )
+                    else:
+                        row["reason"] = (
+                            "consolidation record removed; preserve decisions"
+                        )
                 local_work(rows[n], n)
             except Stop as exc:
                 rows[n] = {
@@ -862,6 +947,7 @@ def report(opt):
                 row[which + "_consumers"] = sorted(
                     k for k, v in rows.items() if n in v.get(which, {}).get("links", {})
                 )
+        matches = consolidate.possible(signals, rows)
         dependency_review(rows, opt.peer_os)
         out = {
             "local": str(root),
@@ -874,6 +960,8 @@ def report(opt):
             "peer_library": str(getattr(peer, "root", "")),
             "helper": capability(here, peer, work / ".capability"),
         }
+        if opt.all:
+            out["possible_matches"] = matches
         if opt.handoff:
             import handoff
 

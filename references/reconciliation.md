@@ -2,6 +2,8 @@
 
 A conflict stops publication, not investigation. Use this procedure for authorized integration, not merely a request to compare. Choose one capable receiver. Never ask a less capable receiver to repeat the merge. Work on copies until tested and approved.
 
+For a new design combining different names or independent histories, use [consolidation](consolidation.md) instead. An explicit decision to create a new skill is not ordinary Git conflict resolution.
+
 ## Separate commits from pending edits
 
 A committed improvement is not staged work. Do not unstage, reset or stash it. Inspect the exact tips, base, changed files, subjects and patches. Compare each side against the common base, not only against each other. For a clean automatic merge, test an `inspect NAME ... --work-copy` candidate before normal apply. When the result is wrong, ambiguous, or conflicts, continue with `--reconcile`. A two-parent commit preserves both histories and permits a fast-forward from either start.

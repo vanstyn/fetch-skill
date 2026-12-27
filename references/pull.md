@@ -8,6 +8,10 @@ Use for a named skill, a dependent group, a whole library, or a reverse pull fro
 
 Read `references/decisions.md` before judging candidates or bulk fit; `references/portability.md` for adaptation, inherited migrations or a replacement; `references/operations.md` for transports, conflicts, recovery and tests. These are instructions for this tool, not metadata about the peer.
 
+## Before an ordinary transfer
+
+Read `consolidation.md` if the names differ, the implementation combines earlier skills, the plan shows `consolidation`, or the request changes a wider workflow. Read that record privately, explain local impact and ask the receiving owner. Even a clean merge or a fresh name can displace a live process. Installation approval does not authorize retirement of the old skill or its enclosing repository. For library-wide ownership changes, consult `library-split.md` on the owning machine, not over SSH.
+
 ## Transfer first; finish the setup
 
 Try the existing implementation first. **Not installed yet is not un-installable.** Read `references/provision.md` for the receiver setup procedure. During an authorized pull identify actual requirements (including program repositories, command-line tools and browser engines), check availability and provision approved missing components, then run safe local tests. A missing login, unavailable website or no second OS runner limits verification, not ordinary transfer. Treat `runtime: SETUP_PENDING` as work to do, not refusal. Record the real source platform, never broaden declared support. Do not propose a redesign, reporting-only substitute or data migration without a concrete reason and separate authorization.

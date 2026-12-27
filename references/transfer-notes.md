@@ -37,3 +37,13 @@ Return: Choose one receiver for a merge. Never promise Git ancestry from a file 
 macOS: partial - confirmed the preceding two-agent documentation fast-forward; use disposable homes to test layout changes.
 Linux: untested - validate the current launcher, local policy, SSH and filesystem behavior on Linux before claiming support.
 Windows: unsupported - still uses POSIX locking and shell tools.
+
+## receiver-compatibility | platform | fetch-skill | a5a34ae95ca520057894be2e00aa0dbe3226acc1
+Original: The 0.0.9 baseline compared one name on both sides and lacked the receiver checks for consolidated results.
+Owner input: Independent designs can serve the same purpose. Ask which behavior and name to keep without imposing the sender's storage layout or requiring global Git settings.
+Decision: Verify fetch-skill 0.0.10 or later on each receiver before adopting a consolidated result. A match or another owner's decision does not authorize replacement, even on a fast-forward.
+Differences: Files and shared subtrees supply snapshots, not Git ancestry. Joining two standalone histories exposes both and requires explicit review. New commits use receiver identity; Git may infer a login and host where permitted, but missing required identity under user.useConfigOnly stops the commit.
+Return: Compare the chosen result rather than combining again. Check local callers and parent ownership. Keep the library or rehearse a split separately: replay retains identities and messages under new commit IDs; a fresh baseline omits prior history. Neither a pull nor a rehearsal migrates the library.
+macOS: partial - On 27.2.1 arm64 (Python 3.14.9, Git 2.54.0), the 0.0.10 development build passed disposable consolidation and identity tests, including a return pull. The revision above is the 0.0.9 baseline. No live migration or mixed-version installation was tested.
+Linux: untested - no Linux runner used; verify Git identity, filesystem and runtime on the receiver.
+Windows: unsupported - the local helper requires POSIX locking and filesystem semantics.

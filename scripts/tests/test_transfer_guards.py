@@ -133,6 +133,8 @@ class TransferGuards(unittest.TestCase):
             self.assertEqual(list(self.fx.base.glob("resolve-*")), [kept.parent])
         with self.subTest(failure="missing identity during merge"):
             fx.git(self.fx.base, "config", "--global", "--unset", "user.email")
+            # An absent email alone may still resolve to a valid native identity.
+            fx.git(self.fx.base, "config", "--global", "user.useConfigOnly", "true")
             with self.assertRaisesRegex(e.Stop, "git config"):
                 reconcile.workspace(dest, "sample", tip, {}, {})
             self.assertEqual(list(self.fx.base.glob("resolve-*")), [kept.parent])

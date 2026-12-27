@@ -17,6 +17,7 @@ _CONTROL = {
     "references/portability.md",
     "references/transfer-notes.md",
     "references/origin.json",
+    "references/consolidation.json",
 }
 
 

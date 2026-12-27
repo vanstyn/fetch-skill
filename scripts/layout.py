@@ -8,7 +8,6 @@ import policy
 import reconcile
 import supplements
 from engine import check, git, text
-from sources import parsed_header
 
 
 def managed(path):
@@ -152,6 +151,8 @@ def previous_source(root, n, row, source_id, before):
 
 def prepare_files(peer, root, dest, p, n, row, files, tip, prior):
     """Approve only the exact payload, with no checkout of incoming code or Git metadata."""
+    import consolidate
+
     opt = peer.opt
     check(
         not (
@@ -177,8 +178,8 @@ def prepare_files(peer, root, dest, p, n, row, files, tip, prior):
             path: {"sha256": e.digest(data), "executable": ex, "bytes": len(data)}
             for path, (ex, data) in extras.items()
         }
+    consolidate.check_record(incoming, files)
     if prior:
-        check(parsed_header(prior)[0]["name"] == n, "receiver skill identity mismatch")
         policy.inspect_files(prior)
     before = e.fingerprint(prior) if prior else None
     after = e.fingerprint(files)
@@ -216,8 +217,20 @@ def prepare_files(peer, root, dest, p, n, row, files, tip, prior):
             set(old.get("supplements", {})) <= set(files),
             "previous supplemental file missing",
         )
+    adopt = getattr(opt, "adopt_input", None) if n == opt.name else None
+    if adopt is not None:
+        # Input claims are not proof of provenance. Only the separately supplied
+        # exact owner pin can authorize a first-contact, file-only replacement.
+        check(
+            old is None
+            and prior
+            and prior != files
+            and before == adopt == row.get("consolidation", {}).get("matched_input"),
+            "no matching original for first-contact adoption",
+        )
+        row["adopt_input"] = adopt
     if prior and prior != files:
-        if old is None:
+        if old is None and adopt is None:
             # First transfer into a tracked library: the owner's exact subtree must
             # already occur in this source history. Never guess by name/version.
             tree = (

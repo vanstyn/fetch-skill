@@ -10,6 +10,9 @@ from urllib.parse import unquote, urlsplit
 
 USAGE = """fetch-skill: compare or pull on this receiver. No push.
   launch.py compare NAME|--all URI [options]    read only
+  launch.py compare LOCAL URI --source-name OTHER    pair review only
+  launch.py consolidate LOCAL URI --source-name OTHER --decisions FILE [--draft PATH]
+  launch.py split [--leave-extras] [--replay PLANID | --fresh PLANID]   local rehearsal only
   launch.py inspect NAME|--all URI [options]    review a pull plan
   launch.py pull NAME|--all URI [options]       inspect unless approved
   launch.py pull NAME|--all URI --approve ID --select NAMES [options]
@@ -65,7 +68,15 @@ def locator(value):
 
 def dispatch(argv):
     """Map an explicit verb to a fixed engine. Never parse natural language here."""
-    if not argv or argv[0] not in ("compare", "inspect", "pull"):
+    if argv and argv[0] == "split":
+        if any(
+            arg.partition("=")[0]
+            in {"--host", "--source", "--user", "--port", "--hermes-home"}
+            for arg in argv[1:]
+        ):
+            raise SystemExit("split only rehearses the active receiver's library")
+        return "library_split.py", argv[1:]
+    if not argv or argv[0] not in ("compare", "inspect", "pull", "consolidate"):
         raise SystemExit(USAGE)
     mode, *args = argv
     if (
@@ -92,6 +103,8 @@ def dispatch(argv):
         args.insert(1, "--source")
     if mode == "compare":
         return "compare_skill.py", args
+    if mode == "consolidate":
+        return "consolidate.py", args
     if mode == "pull":
         flags = {a.split("=", 1)[0] for a in args}
         if ("--approve" in flags) != ("--select" in flags):

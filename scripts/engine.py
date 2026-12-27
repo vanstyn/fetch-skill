@@ -6,6 +6,8 @@ import re
 import shlex
 import subprocess
 import unicodedata
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 import child_env
@@ -81,7 +83,102 @@ def check_hooks(p):
     check(configured.returncode == 1, "configured core.hooksPath; review manually")
 
 
-def git(p, *args, person=False, ssh=None, **kw):
+IDENTITY_ERROR = "no usable receiver Git identity; check git config"
+_identity_source = ContextVar("identity_source", default=None)
+
+
+@contextmanager
+def receiver_identity(path):
+    # Copying .git doesn't preserve includeIf.gitdir. Keep only the installed
+    # checkout's path; a plan that creates no commits needs no identity probe.
+    if path is not None:
+        admin = path / ".git"
+        if admin.is_symlink() or not admin.is_dir():
+            path = None
+    restore_point = _identity_source.set(path)
+    try:
+        yield
+    finally:
+        _identity_source.reset(restore_point)
+
+
+def valid_identity_field(value):
+    return value.strip() and value.isprintable() and not set(value).intersection("<>")
+
+
+def identity_config(p, *, global_only=False):
+    # Git can silently strip delimiters or replace an empty role with user.*.
+    # Check the last raw value for each key; absence alone permits inference.
+    section = "user" if global_only else "(user|author|committer)"
+    raw = git(
+        p,
+        "config",
+        *(["--global"] if global_only else []),
+        "--null",
+        "--get-regexp",
+        rf"^{section}\.(name|email)$",
+        ok=(0, 1),
+    ).stdout
+    fields = {}
+    for entry in raw.decode(errors="surrogateescape").split("\0"):
+        if entry:
+            key, _, value = entry.partition("\n")
+            fields[key] = value
+    check(all(valid_identity_field(v) for v in fields.values()), IDENTITY_ERROR)
+    return fields
+
+
+def native_identity(p, role):
+    # Probe both roles before setting any overrides: Git decides whether it can
+    # infer an identity (including user.useConfigOnly). Never report its values.
+    result = git(p, "var", f"GIT_{role}_IDENT", ok=(0, 128))
+    match = re.fullmatch(
+        r"([^<>]+) <([^<>]+)> [0-9]+ [+-][0-9]{4}\n",
+        result.stdout.decode(errors="surrogateescape"),
+    )
+    check(
+        not result.returncode
+        and match
+        and all(valid_identity_field(v) for v in match.groups()),
+        IDENTITY_ERROR,
+    )
+    return match.groups()
+
+
+def commit_identity(p):
+    configured = {}
+    core = child_env.getenv("PULL_SKILL_MODEL_CORE")
+    if core is not None:
+        # Receiver opt-in only. Accept a short public label, not a runtime ID.
+        check(
+            re.fullmatch(r"[A-Za-z]{1,20}(?:-?[0-9]{1,2}(?:\.[0-9]{1,2})?)?", core),
+            "expected a short model family label",
+        )
+        configured = identity_config(p, global_only=True)
+    if "user.name" in configured and "user.email" in configured:
+        author = recorder = configured["user.name"]
+        email = recorder_email = configured["user.email"]
+    else:
+        identity_config(p)
+        author, email = native_identity(p, "AUTHOR")
+        recorder, recorder_email = native_identity(p, "COMMITTER")
+    if core is not None:
+        recorder = f"{recorder} (Hermes/{core})"
+        recorder_email = ""
+    else:
+        agent = child_env.getenv("PULL_SKILL_AGENT_NAME")
+        check(agent is None or valid_identity_field(agent), IDENTITY_ERROR)
+        author = agent or f"{author}'s Hermes"
+        recorder = agent or f"{recorder}'s Hermes"
+    return {
+        "GIT_AUTHOR_NAME": author,
+        "GIT_AUTHOR_EMAIL": email,
+        "GIT_COMMITTER_NAME": recorder,
+        "GIT_COMMITTER_EMAIL": recorder_email,
+    }
+
+
+def git(p, *args, person=False, identity_from=None, ssh=None, **kw):
     if args[0] in {
         "add",
         "apply",
@@ -113,38 +210,8 @@ def git(p, *args, person=False, ssh=None, **kw):
         GIT_ALLOW_PROTOCOL="file:ssh:https:http",
         GIT_SSH_COMMAND=shlex.join(ssh or SSH),
     )
-    if person and (core := child_env.getenv("PULL_SKILL_MODEL_CORE")) is not None:
-        # Receiver opt-in only. Accept a short public label, not a runtime ID.
-        check(
-            re.fullmatch(r"[A-Za-z]{1,20}(?:-?[0-9]{1,2}(?:\.[0-9]{1,2})?)?", core),
-            "expected a short model family label",
-        )
-        name, email = (
-            text(p, "config", "--global", "--get", key)
-            for key in ("user.name", "user.email")
-        )
-        check(
-            all(
-                v.strip() and v.isprintable() and not set(v).intersection("<>")
-                for v in (name, email)
-            ),
-            "configure a global Git identity first",
-        )
-        env.update(
-            GIT_AUTHOR_NAME=name,
-            GIT_AUTHOR_EMAIL=email,
-            GIT_COMMITTER_NAME=f"{name} (Hermes/{core})",
-            GIT_COMMITTER_EMAIL="",
-        )
-    elif person:
-        name = child_env.getenv("PULL_SKILL_AGENT_NAME") or (
-            text(p, "config", "user.name") + "'s Hermes"
-        )
-        check(
-            text(p, "config", "user.email") and name.strip(),
-            "configure a Git identity first",
-        )
-        env.update(GIT_AUTHOR_NAME=name, GIT_COMMITTER_NAME=name)
+    if person:
+        env.update(commit_identity(_identity_source.get() or identity_from or p))
     cmd = [
         "git",
         "-c",
@@ -241,13 +308,13 @@ def ancestor(p, a, b):
     return git(p, "merge-base", "--is-ancestor", a, b, ok=(0, 1)).returncode == 0
 
 
-def save(p, message):
+def save(p, message, *, identity_from=None):
     tree = text(p, "write-tree")
     if (core := child_env.getenv("PULL_SKILL_MODEL_CORE")) is not None:
         # Keep existing snapshot/scope trailers in the same final block.
         gap = "\n" if "\n\nPull-Skill-" in message else "\n\n"
         message = f"[AI] {message.rstrip()}{gap}Co-Authored-By: Hermes/{core}"
-    git(p, "commit", "-qm", message, person=True)
+    git(p, "commit", "-qm", message, person=True, identity_from=identity_from)
     check(text(p, "rev-parse", "HEAD^{tree}") == tree, "hook changed reviewed tree")
     return oid(p)
 
@@ -382,6 +449,8 @@ def import_snapshot(p, files, source_id, why):
                 + why
                 + "\n\nPull-Skill-Snapshot: "
                 + source_id,
+                # The temporary repo lacks the receiver's local identity policy.
+                identity_from=p,
             )
             fetch(p, str(snap), "HEAD", tip)
         git(p, "update-ref", ref, tip)

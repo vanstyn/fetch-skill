@@ -205,7 +205,16 @@ def workspace(p, n, tip, row, approved):
             e.fetch(d, str(p), rev, rev)
             git(d, "branch", label, rev)
         git(d, "checkout", "-q", "-B", "main", here)
-        merged = git(d, "merge", "--no-ff", "--no-commit", tip, ok=(0, 1), person=True)
+        merged = git(
+            d,
+            "merge",
+            "--no-ff",
+            "--no-commit",
+            tip,
+            ok=(0, 1),
+            person=True,
+            identity_from=p,
+        )
         conflicts = git(d, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split(
             b"\0"
         )

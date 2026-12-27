@@ -12,6 +12,7 @@ from collections import deque
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import consolidate
 import continuity
 import engine as e
 import layout
@@ -201,10 +202,24 @@ def prepare(ctx, n, row):
         if old_plain is not None
         else (e.tree_files(p, "HEAD") if oid(p) else {})
     )
+    if n in local:
+        check(parsed_header(prior)[0]["name"] == n, "receiver skill identity mismatch")
+        check(
+            consolidate.record_entry(ignored) is None,
+            "ignored consolidation record; review and preserve separately",
+        )
     previous = policy.contract(prior, n) if prior else {}
     recorded = continuity.decisions(prior)
+    if branched or row.get("preserve"):
+        # The shared or freshly preserved tree must not hide a different
+        # installed identity or erase a previously committed decision.
+        installed = e.tree_files(p, row["local"])
+        check(
+            parsed_header(installed)[0]["name"] == n, "receiver skill identity mismatch"
+        )
+        consolidate.check_record(installed, prior)
     if row.get("preserve"):
-        original = continuity.decisions(e.tree_files(p, row["local"]))
+        original = continuity.decisions(installed)
         continuity.retain(original, {}, recorded)
         recorded = original
     try:
@@ -249,6 +264,15 @@ def prepare(ctx, n, row):
         parsed_header(files)[0]["name"] == n, "directory and declared skill name differ"
     )
     row["links"] = policy.links(files)
+    impact = consolidate.impact(files, n, local, layout.managed(root), prior)
+    if impact:
+        row["consolidation"] = impact
+    if n == opt.name and getattr(opt, "adopt_input", None) is not None:
+        check(
+            snapshot
+            and row.get("consolidation", {}).get("matched_input") == opt.adopt_input,
+            "adoption needs the exact reviewed original in a files or library receiver",
+        )
     if snapshot:
         layout.prepare_files(peer, root, d, p, n, row, files, tip, prior)
         return
@@ -335,6 +359,7 @@ def prepare(ctx, n, row):
         final_notes = continuity.decisions(shared)
         row["before_documentation"] = action
         action = "DOCUMENTED"
+    consolidate.check_record(files, shared)
     row["new_decisions"] = continuity.retain(recorded, upstream_notes, final_notes)
     row["transfer"] = {"decisions": list(final_notes.values())}
     required = supplements.check_requirements(shared, row)
@@ -356,6 +381,7 @@ def prepare(ctx, n, row):
     git(p, "fsck", "--full", "--no-dangling")
     probe(p)
     candidate = e.tree_files(p, "HEAD")
+    consolidate.check_record(files, candidate, p)
     if candidate != shared:
         supplements.check_requirements(candidate, row, required)
     for key, contents in ignored.items():
@@ -420,7 +446,9 @@ def plan(ctx, opt):
             row.update(action="UNAVAILABLE", local_present=n in local)
             continue
         try:
-            prepare(ctx, n, row)
+            installed = destination(root, local[n]) if n in local else None
+            with e.receiver_identity(installed):
+                prepare(ctx, n, row)
         except Stop as exc:
             if isinstance(exc, policy.Sensitive):
                 # A name listed before the content scan may itself be sensitive.
@@ -447,6 +475,7 @@ def plan(ctx, opt):
             )
         row["review_required"] = bool(
             row.get("findings")
+            or row.get("consolidation")
             or row.get("library_head")
             or row.get("changes")
             or row.get("commit_only")
@@ -550,6 +579,16 @@ def selection(report, opt):
             not row["review_required"] or n in opt.confirm,
             "review bindings/owner/scan and explicitly confirm " + n,
         )
+        if row.get("consolidation"):
+            check(
+                n in opt.accept_consolidation,
+                "review behavior, impact and original skills; explicit --accept-consolidation required",
+            )
+            if "library" in row["consolidation"]["questions"]:
+                check(
+                    n in opt.keep_library,
+                    "decide enclosing ownership first; --keep-library leaves the parent in place",
+                )
     # Retaining an identical dependency still requires its own dependencies.
     # Visit each satisfied node once, but report every unsatisfied edge.
     skipped = []
@@ -783,6 +822,11 @@ def parser():
     )
     ap.add_argument("--adopt", action="append", default=[])
     ap.add_argument(
+        "--adopt-input",
+        metavar="FINGERPRINT",
+        help="explicitly adopt one exact, unmodified original into a combined skill (files or shared library)",
+    )
+    ap.add_argument(
         "--extra",
         action="append",
         default=[],
@@ -837,6 +881,20 @@ def parser():
     )
     ap.add_argument("--adapt", action="append", default=[])
     ap.add_argument("--confirm", action="append", default=[])
+    ap.add_argument(
+        "--accept-consolidation",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="after explicit review of combined behavior on this receiver",
+    )
+    ap.add_argument(
+        "--keep-library",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="retain enclosing repository; never convert or remove it",
+    )
     ap.add_argument("--accept-skips", action="store_true")
     ap.add_argument("--approve")
     ap.add_argument("--select", default="")
@@ -852,6 +910,35 @@ def main():
     opt = parser().parse_args()
     check(bool(opt.name) != opt.all, "supply one skill or --all")
     reconcile.validate(opt)
+    check(
+        opt.adopt_input is None
+        or (
+            opt.name
+            and not opt.all
+            and not opt.adopt
+            and not opt.diagnose_enclosing
+            and not opt.extra
+            and not opt.working_file
+            and not opt.commit_local
+            and not opt.independent_receiver
+            and not opt.adapt
+            and not opt.resolved
+            and not opt.reconcile
+            and not opt.document_platform
+            and opt.layout != "independent"
+            and len(opt.adopt_input) == 64
+        ),
+        "--adopt-input is a separate one-name file review",
+    )
+    if opt.accept_consolidation or opt.keep_library:
+        check(
+            opt.op == "pull"
+            and opt.approve
+            and set(opt.keep_library)
+            <= set(opt.accept_consolidation)
+            <= set(opt.select.split(",")),
+            "only acknowledge selected consolidations on approved pull",
+        )
     check(
         not (opt.layout == "files" and (opt.independent_receiver or opt.adopt)),
         "conflicting receiver layout",
