@@ -1,64 +1,40 @@
 # fetch-skill
 
-Compare, pull and merge skills between Hermes agents. Start with a read-only comparison. If two skills do much the same job, even under different names, you can ask Hermes to work out where they overlap and help you combine them.
+Use `fetch-skill` to compare and merge skills between Hermes agents. You can pull a skill as it is, bring together changes to two copies, or ask your model to help combine **independently written skills with different names**.
 
 I run several Hermes agents. One learns a useful trick, another fixes an edge case, and pretty soon I don't want to overwrite either copy. I've mostly used `fetch-skill` to bring my own agents' skills back together. That's been working for me, so I'm sharing it.
 
-**In development (`0.0.11`).** This project is new. So far, I've only tested it on macOS agents. Linux is untested. Native Windows isn't supported.
+**Why “fetch”?** You run it on the agent that should receive the changes. If your laptop pulls a skill from your desktop, the comparison and any merge happen on the laptop. `fetch-skill` never pushes changes back. That way, you can review what will change on each machine before you approve it.
 
-How well a merge works depends on how compatible the skills actually are and how well your model understands them. A plausible explanation and a clean Git merge can still produce the wrong behavior. Keep a backup, review the differences and test what matters to you. Sometimes the right answer is to keep both skills.
+**In development (`0.0.11`).** This is new. I've only tested it on macOS agents so far.
 
 ## Install
 
-Install `fetch-skill` on the agent that will receive the changes. To pull a result back later, install it on the other agent too. You don't have to publish the skills you're exchanging.
-
-For a first install, paste this into Hermes:
-
-```text
-Install fetch-skill from https://github.com/vanstyn/hermes-skill-fetch-skill
-using the Skills Hub identifier vanstyn/hermes-skill-fetch-skill/.
-If a copy already exists, stop and show me how it's managed first.
-Verify that fetch-skill loads and its launcher can run compare --help.
-```
-
-Or, in a terminal:
+On the agent that will receive the skill, run this in a terminal:
 
 ```sh
 hermes skills install vanstyn/hermes-skill-fetch-skill/
 ```
 
-Keep the trailing `/`. The skill is at the repository root. Start a new chat, or use `/reload skills` where available. For this GitHub install, the Hub uses `hermes-skill-fetch-skill` as the package name. In chat, use **`fetch-skill`**.
-
-The default location directly under the profile's skills directory is fine. A category such as `software-development` is optional. Leave existing installs where they are. Installing a second copy in a different folder can make the name ambiguous.
-
-You'll need a working Hermes installation with Python 3.11+ in its runtime, modern Git (even for plain folders), and SSH access if you're pulling from another machine. See [runtime checks and setup](references/operations.md#runtime-and-scope).
-
-## Try a comparison first
-
-Name the skill in your request so Hermes doesn't have to infer which workflow you want. For the most explicit route, start the message with `/fetch-skill`. The rest is a request to the agent, not a shell command.
+Or, in an interactive Hermes CLI chat:
 
 ```text
-/fetch-skill Compare report-export here with report-export on buildbox.
-What changed on each side? Don't install anything.
+/skills install vanstyn/hermes-skill-fetch-skill/
 ```
 
-Replace `buildbox` with an SSH host you can reach from the receiving machine. You can also use ordinary language:
+Keep the trailing `/`. It tells Hermes the skill is at the root of the repository. If you already have a copy, [check for updates](#upgrade-fetch-skill) instead of installing a second one. Start a new chat if Hermes doesn't see it yet.
 
-> Use `fetch-skill` to pull `report-export` from `buildbox` over SSH. Check dependencies and show me the plan before changing anything.
+Use `fetch-skill` by name in your requests. By default, it brings skills over as ordinary files. You don't have to set up version tracking.
 
-> Use `fetch-skill` to compare my `report-export` with the copy at `/shared/report-export`. Tell me if either has changes I'd lose.
+## Start with a comparison
 
-> Use `fetch-skill` to inspect `report-export` from `https://git.example.org/team/report-export.git`. Show me what would be installed and what I'd need to configure here.
+Suppose `daily-brief` on your laptop and `morning-notes` on your desktop both prepare a morning report. You like parts of each. On the laptop, try:
 
-## Two kinds of merge
+> Use `fetch-skill` to compare `daily-brief` here with `morning-notes` on `desktop`. What do they have in common? What would I lose if I replaced one with the other? Don't change either one.
 
-**Two copies with shared Git history.** If the receiver has an independent checkout, `fetch-skill` can tell which commits each side has. It prefers a fast-forward. If both changed, it can try a Git merge in a private workspace. A conflict stops installation. You can ask Hermes to help resolve it there, test the result and show you the proposed changes before you approve them.
+Replace `desktop` with a host you can reach over SSH. The other agent doesn't need `fetch-skill` just to be a source. You can also compare a local or mounted folder, or pull from a repository URL. Your own skills don't have to be public.
 
-**Two implementations of the same idea.** Names and version numbers don't establish that one should replace the other. An optional library comparison can suggest pairs based on shared commits, identical scripts or matching instructions. Those are clues. You can also name a pair directly, even if they share no files or history.
-
-> Use `fetch-skill` to compare `daily-brief` here with `morning-notes` on `buildbox`. Read both implementations. Explain where they overlap, what each does differently and what I'd lose by combining them. Ask me before making changes.
-
-For example, suppose both prepare a morning report:
+The scripts compare files and check dependencies. **The model running Hermes tries to understand what each skill does.** It reads the instructions, follows the code and looks at any tests. It should explain where the behaviors overlap, where they conflict and what each choice would mean. For example:
 
 | Behavior | `daily-brief` | `morning-notes` | What to decide |
 |---|---|---|---|
@@ -66,37 +42,69 @@ For example, suppose both prepare a morning report:
 | Retry | Stops on error | Repeats the whole job | Could a retry send the report twice? |
 | Scheduling | Runs on request | Runs every weekday | Is there already a scheduled job on this machine? |
 
-You might answer:
+If you don't know the other skill's name, you can ask `fetch-skill` to compare both libraries. Shared scripts, matching instructions or common history can suggest a pair. These are clues, not permission to replace anything.
+
+## Merge the behavior you want
+
+For two versions of the same skill, Hermes can try to reconcile the changes. When the skills evolved independently, you may be designing a new skill together. Hermes should ask which behaviors to keep, what to call the result and what to do with the originals. You can pick one implementation, mix parts of both, suggest another approach or leave them separate.
+
+For the morning report, you might say:
 
 > Use `fetch-skill` to draft a new skill called `briefing`. Keep the preview. Retry report generation, but never retry delivery. Ask before sending. Leave both originals and the schedule alone. Show me how you tested that declining sends nothing.
 
-This is a **heuristic comparison**. The scripts gather evidence, check files and history, and prepare a private draft. The model running Hermes reads the instructions, code and tests, explains the tradeoffs and implements the choices you approve. The scripts don't decide what the two skills mean or whether the result is correct. For substantial differences, use a model you trust for reasoning and code review. If it can't explain how a side effect is controlled, pause there.
+Hermes works on a private draft on **this agent**. It tries to turn your decisions into updated instructions, scripts, documentation and tests. Review the draft and ask what it tested and what it couldn't verify. Approving a design doesn't approve installation, changes to schedules or removal of the originals.
 
-Build and test the combined skill on one agent. Once you approve and install it, ask the other agent to pull that result rather than merge everything a second time. Each receiver reviews its own settings, dependencies and any changes outside the skill. See the [worked consolidation and return pull](references/consolidation.md).
+**For a complicated merge, use a strong reasoning model that can review code.** Comparing file contents is straightforward. Judging whether two behaviors fit together is heuristic. A model can describe both skills convincingly and still miss that retrying the report also sends a second email. Results depend on how compatible the skills really are and how well the model understands them. Keep a backup and test the behavior you care about. Sometimes it's better to keep both.
 
-## What gets transferred
+To use the result on both machines, merge once and test on each. After installing `briefing` on the laptop, switch to the desktop and ask:
 
-- The receiver pulls selected skills. `fetch-skill` never pushes to a peer or mirrors an entire profile. Keep credentials, private data and machine-specific setup local.
-- A new install normally uses ordinary files. You can request a separate Git repository. Plain folders provide snapshots, not proof of which copy is newer. Updates need a verified baseline. Uncommitted work normally stops a transfer for review.
-- A scoped pull from a local or SSH working directory can take one skill from a shared repository without fetching its parent history. A Git URL can bring in the full reachable history, including deleted material. Check what you're allowed to share first.
-- A shared library stays intact. You can separately [rehearse splitting a linear history by skill](references/library-split.md) or start from fresh snapshots. Neither a pull nor a rehearsal retires the parent repository.
+> Use `fetch-skill` to pull `briefing` from `laptop`. Check whether my existing weekday schedule would send the same report twice. Show me the plan before installing.
 
-[Comparison details](references/comparison.md) · [Git conflicts](references/reconciliation.md) · [Trust and dependencies](references/decisions.md) · [Storage and recovery](references/operations.md)
+The desktop pulls the finished skill rather than repeating the merge. See the [worked example](references/consolidation.md) for the full process.
+
+## Other requests to try
+
+```text
+/fetch-skill Compare report-export here with the copy at /shared/report-export.
+Show me the differences without installing anything.
+```
+
+> Use `fetch-skill` to pull `report-export` from `desktop` over SSH. Check what else it needs and show me the plan before changing anything.
+
+> Use `fetch-skill` to inspect `report-export` from `https://git.example.org/team/report-export.git`. What would I need to configure here?
+
+A comparison leaves both installations alone. A pull checks the proposed changes and dependencies before asking for approval. If local edits might be lost or the starting point is unclear, stop and review the differences. `fetch-skill` doesn't mirror your profile. Keep credentials, private data and settings specific to each machine out of the files you share.
+
+## Requirements and troubleshooting
+
+- **Runtime:** Hermes with Python 3.11 or later. For a direct connection to another machine, you also need SSH access. See [runtime checks and setup](references/operations.md#runtime-and-scope).
+- **Platforms:** Tested on macOS agents only. Linux, including Linux under WSL, is untested. Native Windows can't run the current pull code: it uses Python's Unix-only [`fcntl`](https://docs.python.org/3/library/fcntl.html) for locking and checks Unix file ownership and permissions.
+- **Do I have to track my skills with Git?** No. New skills normally install as ordinary files. You don't have to create a repository, configure an author or learn Git commands for a normal file transfer.
+- **What if Git isn't installed?** The Skills Hub can download `fetch-skill` from GitHub without the `git` program. The skill itself needs Git behind the scenes, even for plain folders. If Hermes can't find Git, the comparison stops and the pull is blocked. If you see `git config: FileNotFoundError`, ask Hermes to check whether it can run `git --version`. Install Git or make it available to Hermes, then retry.
 
 ## Upgrade fetch-skill
 
-Use the method that owns the installed copy. Don't run the install command again over a Git checkout.
-
-**Skills Hub:** check and update this package by its registered name:
+For the Hub install above, use the registered package name:
 
 ```sh
 hermes skills check hermes-skill-fetch-skill
 hermes skills update hermes-skill-fetch-skill
 ```
 
-Hermes can edit installed skills as it learns. The Hub normally skips locally edited packages rather than merging them. Preserve and review those edits before replacing anything. `fetch-skill` doesn't take over Hub updates. If you only want to use the published copy, you can block agent edits with `hermes curator lock fetch-skill`. You can still update an otherwise unmodified Hub copy yourself.
+The Hub updates the package without merging your edits. If Hermes has changed your copy, review and preserve those changes before replacing it. To prevent agent edits, you can run `hermes curator lock fetch-skill`. Leave existing installs in their current folder, whether at the root of your skills directory or in a category.
 
-**Standalone Git checkout:** from the skill directory, check `git status -sb` and `git remote -v`. If the checkout is clean and tracks the intended upstream branch, use `git pull --ff-only`. If it has diverged or has no upstream, stop and compare before deciding what to keep.
+<details>
+<summary>Optional: keeping version history and managing existing checkouts</summary>
+
+If you already track a skill, `fetch-skill` keeps that arrangement. For a new skill, you can ask for an independent repository. With shared history it prefers a fast-forward and can try a merge in private if both sides changed. A conflict stops installation. For plain files, updates need a verified starting point. File differences alone don't prove which copy is newer.
+
+A scoped pull from a local or SSH directory can take one skill from a shared library without copying its parent history. A repository URL can bring in all reachable history, including deleted material. Check what you're allowed to share first. You can separately [rehearse splitting a shared library](references/library-split.md) without retiring the original.
+
+If you installed `fetch-skill` itself as a standalone checkout, check `git status -sb` and `git remote -v` there. Use `git pull --ff-only` only with a clean checkout tracking the intended upstream branch. If the histories differ, compare before deciding what to keep.
+
+[Comparison details](references/comparison.md) · [Git conflicts](references/reconciliation.md) · [Trust and dependencies](references/decisions.md) · [Storage and recovery](references/operations.md)
+
+</details>
 
 ## Development
 
