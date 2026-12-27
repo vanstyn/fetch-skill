@@ -3,7 +3,7 @@ name: fetch-skill
 description: Use to compare, pull or reconcile Hermes skills via Git/SSH.
 version: 0.0.9
 author: fetch-skill contributors
-license: UNLICENSED
+license: MIT
 platforms: [macos, linux]
 metadata:
   hermes:
