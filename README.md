@@ -10,23 +10,42 @@ I run several Hermes agents. One learns a useful trick, another fixes an edge ca
 
 ## Install
 
-On the agent that will receive the skill, run this in a terminal:
+Choose **one** method on the receiving agent. Keep the trailing `/` in `vanstyn/fetch-skill/`. If you already have a copy, [check for updates](#upgrade-fetch-skill) instead of installing a second one.
+
+### Terminal
+
+At your shell prompt, outside a Hermes chat, run:
 
 ```sh
 hermes skills install vanstyn/fetch-skill/
 ```
 
-Or, in an interactive Hermes CLI chat:
+Review the scan results and confirm the installation.
+
+### Hermes CLI
+
+If you've already started `hermes` in a terminal and you're at its **chat prompt**, enter:
 
 ```text
 /skills install vanstyn/fetch-skill/
 ```
 
-Keep the trailing `/`. It tells Hermes the skill is at the root of the repository. If you already have a copy, [check for updates](#upgrade-fetch-skill) instead of installing a second one. Start a new chat if Hermes doesn't see it yet.
+### Hermes Desktop
 
-Use `fetch-skill` by name in your requests. By default, it brings skills over as ordinary files. You don't have to set up version tracking.
+The Desktop app doesn't accept `/skills install` in chat. If your agent has terminal access, paste this as a **normal message**:
+
+```text
+Please install fetch-skill in this chat's active Hermes profile.
+If a copy already exists, stop and tell me where it is.
+Otherwise, run `hermes skills install vanstyn/fetch-skill/` in the terminal
+and verify that fetch-skill is enabled.
+```
+
+If the agent can't run the command or complete the confirmation, use the [Terminal instructions](#terminal) with the same Hermes profile.
 
 ## Start with a comparison
+
+Start a new chat if Hermes doesn't see the skill yet. Use `fetch-skill` by name in your requests. By default, it brings skills over as ordinary files. You don't have to set up version tracking.
 
 Suppose `daily-brief` on your laptop and `morning-notes` on your desktop both prepare a morning report. You like parts of each. On the laptop, try:
 
@@ -84,7 +103,7 @@ A comparison leaves both installations alone. A pull checks the proposed changes
 
 ## Upgrade fetch-skill
 
-For the Hub install above, use the registered package name:
+For any of the Hub installs above, run these at the **terminal shell prompt** in the same profile:
 
 ```sh
 hermes skills check fetch-skill
