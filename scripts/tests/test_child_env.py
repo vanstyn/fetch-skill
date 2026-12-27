@@ -22,6 +22,7 @@ class ChildEnvironment(unittest.TestCase):
             "GIT_CONFIG_GLOBAL": str(self.home / "fixture.config"),
             "XDG_CONFIG_HOME": str(self.home / "config"),
             "PULL_SKILL_AGENT_NAME": "Fixture Agent",
+            "PULL_SKILL_MODEL_CORE": "Example4",
             "SSH_AUTH_SOCK": str(self.home / "fake.sock"),
             "GIT_DIR": "unrelated",
             "GIT_CONFIG_COUNT": "12",
@@ -67,6 +68,7 @@ class ChildEnvironment(unittest.TestCase):
                     )
                     self.assertNotIn("SSH_AUTH_SOCK", env)
                     self.assertNotIn("PULL_SKILL_AGENT_NAME", env)
+                    self.assertNotIn("PULL_SKILL_MODEL_CORE", env)
                     self.assertEqual(env.get("HERMES_DISABLE_LAZY_INSTALLS"), "1")
                 finally:
                     case.doCleanups()
@@ -76,7 +78,7 @@ class ChildEnvironment(unittest.TestCase):
         self.tool(
             "hermes",
             r"""
-[ -z "${UNRELATED_CANARY-}${GIT_DIR-}${GIT_CONFIG_GLOBAL-}${PYTHONPATH-}${PULL_SKILL_AGENT_NAME-}${SSH_AUTH_SOCK-}" ] || exit 42
+[ -z "${UNRELATED_CANARY-}${GIT_DIR-}${GIT_CONFIG_GLOBAL-}${PYTHONPATH-}${PULL_SKILL_AGENT_NAME-}${PULL_SKILL_MODEL_CORE-}${SSH_AUTH_SOCK-}" ] || exit 42
 [ "$HERMES_HOME" = "$HOME/profile" ]
 case "$1" in
     --version) printf 'Install directory: %s\n' "$HOME" ;;
@@ -96,12 +98,29 @@ if [ "$6" != --test ]; then
     [ "$HERMES_MANAGED_DIR" = policy ] && [ "$HERMES_PLATFORM" = console ]
 fi
 if [ "$6" = inspect ]; then [ "$PULL_SKILL_AGENT_NAME" = 'Fixture Agent' ]; fi
+case "$6" in
+    inspect|pull) [ "$PULL_SKILL_MODEL_CORE" = 'Example4' ] ;;
+    *) [ -z "${PULL_SKILL_MODEL_CORE-}" ] ;;
+esac
 if [ -n "${SSH_AUTH_SOCK-}" ]; then echo agent; else echo local; fi
 """,
         )
         for args, expected in (
             (("--test",), "local"),
             (("inspect", "eg", "--source", "/local"), "local"),
+            (
+                (
+                    "pull",
+                    "eg",
+                    "--source",
+                    "/local",
+                    "--approve",
+                    "id",
+                    "--select",
+                    "eg",
+                ),
+                "local",
+            ),
             (("compare", "eg", "--source", "folder:local"), "local"),
             (("compare", "eg", "https://fixture.invalid/repo"), "local"),
             (("compare", "eg", "--return-host", "peer", "--source=/local"), "local"),
@@ -112,6 +131,36 @@ if [ -n "${SSH_AUTH_SOCK-}" ]; then echo agent; else echo local; fi
         ):
             with self.subTest(args=args):
                 self.assertEqual(self.invoke(SCRIPTS / "launch.py", *args), [expected])
+
+    def test_opt_in_global_author_and_model_committer(self):
+        import engine
+        import test_transfer as fx
+
+        fixture = fx.Transfer()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        repo = fixture.make()
+        fx.git(repo, "config", "user.name", "Repository Owner")
+        fx.git(repo, "config", "user.email", "local@example.invalid")
+        for core in ("Model-1.2", "Example4"):
+            fixture.env["PULL_SKILL_MODEL_CORE"] = core
+            (repo / "change").write_text(core)
+            fx.git(repo, "add", "change")
+            engine.save(repo, "receiver change")
+            self.assertEqual(
+                fx.git(repo, "log", "-1", "--format=%an|%ae|%cn|%ce"),
+                f"Fixture User|fixture@example.invalid|Fixture User (Hermes/{core})|",
+            )
+        for value in ("Model-1.2-variant", "org/private", "Example4 35B", ""):
+            fixture.env["PULL_SKILL_MODEL_CORE"] = value
+            with self.assertRaises(engine.Stop):
+                engine.git(repo, "var", "GIT_COMMITTER_IDENT", person=True)
+        del fixture.env["PULL_SKILL_MODEL_CORE"]
+        fixture.env["PULL_SKILL_AGENT_NAME"] = "Legacy Agent"
+        self.assertIn(
+            "Legacy Agent <local@example.invalid>",
+            engine.text(repo, "var", "GIT_COMMITTER_IDENT", person=True),
+        )
 
     def test_strict_ssh_options_apply_to_the_git_fallback(self):
         from unittest.mock import patch
@@ -158,7 +207,7 @@ fi
 agent=no-agent
 if [ "${SSH_AUTH_SOCK-}" = "$HOME/fake.sock" ]; then agent=agent; fi
 state=clean
-if [ -n "${UNRELATED_CANARY-}${GIT_DIR-}${GIT_CONFIG_COUNT-}${PYTHONPATH-}${PULL_SKILL_AGENT_NAME-}${HERMES_HOME-}" ]; then
+if [ -n "${UNRELATED_CANARY-}${GIT_DIR-}${GIT_CONFIG_COUNT-}${PYTHONPATH-}${PULL_SKILL_AGENT_NAME-}${PULL_SKILL_MODEL_CORE-}${HERMES_HOME-}" ]; then
     state=leaked
 fi
 printf '%s|%s|%s\n' "$config" "$agent" "$state"

@@ -74,6 +74,8 @@ def runtime(args, *, compare):
         env["HERMES_SESSION_PLATFORM"] = session
     if not compare and (name := getenv("PULL_SKILL_AGENT_NAME")):
         env["PULL_SKILL_AGENT_NAME"] = name
+    if not compare and (core := getenv("PULL_SKILL_MODEL_CORE")) is not None:
+        env["PULL_SKILL_MODEL_CORE"] = core
     use_ssh = False
     for i, arg in enumerate(args):
         flag, sep, value = arg.partition("=")

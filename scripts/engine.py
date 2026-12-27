@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import shlex
 import subprocess
 import unicodedata
@@ -112,7 +113,30 @@ def git(p, *args, person=False, ssh=None, **kw):
         GIT_ALLOW_PROTOCOL="file:ssh:https:http",
         GIT_SSH_COMMAND=shlex.join(ssh or SSH),
     )
-    if person:
+    if person and (core := child_env.getenv("PULL_SKILL_MODEL_CORE")) is not None:
+        # Receiver opt-in only. Accept a short public label, not a runtime ID.
+        check(
+            re.fullmatch(r"[A-Za-z]{1,20}(?:-?[0-9]{1,2}(?:\.[0-9]{1,2})?)?", core),
+            "expected a short model family label",
+        )
+        name, email = (
+            text(p, "config", "--global", "--get", key)
+            for key in ("user.name", "user.email")
+        )
+        check(
+            all(
+                v.strip() and v.isprintable() and not set(v).intersection("<>")
+                for v in (name, email)
+            ),
+            "configure a global Git identity first",
+        )
+        env.update(
+            GIT_AUTHOR_NAME=name,
+            GIT_AUTHOR_EMAIL=email,
+            GIT_COMMITTER_NAME=f"{name} (Hermes/{core})",
+            GIT_COMMITTER_EMAIL="",
+        )
+    elif person:
         name = child_env.getenv("PULL_SKILL_AGENT_NAME") or (
             text(p, "config", "user.name") + "'s Hermes"
         )
