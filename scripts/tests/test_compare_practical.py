@@ -40,7 +40,7 @@ class Practical(unittest.TestCase):
         row = self.fx.row()
         self.assertEqual(row["conflicts"], ["new"])
         self.assertEqual(row["next"], "RESOLVE_LOCALLY_FIRST", row["blockers"])
-        self.assertIn("--reconcile", row["local_work"])
+        self.assertIn("review both deltas", row["local_work"])
 
     def test_conflict_defers_migration_but_not_same_revision_disagreement(self):
         rule = self.fx.contract_baseline()
@@ -117,14 +117,14 @@ class Practical(unittest.TestCase):
         self.assertTrue(row["remote"]["provision"]["needed"])
         self.assertEqual(r["rows"]["missing-helper"]["relation"], "MISSING_BOTH")
         self.assertEqual(row["next"], "RESOLVE_LOCALLY_FIRST")
-        self.assertIn("--reconcile", row["local_work"])
+        self.assertIn("review both deltas", row["local_work"])
         self.assertNotIn("git fetch", r["handoff"])
         (self.fx.b / "pending").write_text("private")
         r = self.fx.call("sample", "--handoff", "--return-host", "receiver")
         row = r["rows"]["sample"]
         self.assertEqual(row["next"], "STOP")
-        self.assertIn("--reconcile", row["local_work"])
-        self.assertIn("--committed-source", row["local_work"])
+        self.assertIn("review both deltas", row["local_work"])
+        self.assertIn("committed snapshot", row["local_work"])
         self.assertIn(fx.git(self.fx.b, "rev-parse", "HEAD"), row["local_work"])
         self.assertNotIn("git fetch", r["handoff"])
 
@@ -150,12 +150,12 @@ class Practical(unittest.TestCase):
             self.assertEqual(
                 row["next"], "RECONCILE_LOCALLY_FIRST", row.get("blockers")
             )
-            self.assertIn("--review-baseline sample", row["local_work"])
+            self.assertIn("separate safety review", row["local_work"])
             (self.fx.b / "pending.txt").touch()
             row = self.fx.named_report()["rows"]["sample"]
             self.assertEqual(row["next"], "STOP")
-            self.assertIn("--committed-source", row["local_work"])
-            self.assertIn("--review-baseline sample", row["local_work"])
+            self.assertIn("committed snapshot", row["local_work"])
+            self.assertIn("separate safety review", row["local_work"])
 
     def test_remote_committed_advancement_is_still_investigable_when_dirty(self):
         (self.fx.b / "improvement").touch()
@@ -163,7 +163,7 @@ class Practical(unittest.TestCase):
         (self.fx.b / "pending").touch()
         row = self.fx.row()
         self.assertEqual(row["next"], "STOP")
-        self.assertIn("--committed-source " + tip, row.get("local_work", ""))
+        self.assertIn("committed snapshot " + tip, row.get("local_work", ""))
         self.assertNotIn("--reconcile", row["local_work"])
 
     def test_handoff_orders_setup_and_offline_tests_not_implicit_rewrite(self):
@@ -178,7 +178,8 @@ class Practical(unittest.TestCase):
         self.assertTrue(result["rows"]["sample"]["local"]["provision"]["needed"])
         msg = result["handoff"]
         self.assertIn("install", msg)
-        self.assertIn("--independent-receiver", msg)
+        self.assertNotIn("--independent-receiver", msg)
+        self.assertIn("skill_manage", msg)
         self.assertIn("offline", msg)
         self.assertIn("untested", msg)
 
@@ -187,8 +188,8 @@ class Practical(unittest.TestCase):
         self.fx.make(self.fx.A / "safe")
         msg = self.fx.call("--all", "--return-host", "a", "--handoff")["handoff"]
         self.assertIn("inspect --all ", msg)
-        self.assertIn("replace --all", msg)
-        self.assertIn("inspect NAME --independent-receiver", msg)
+        self.assertIn("selection", msg)
+        self.assertNotIn("--independent-receiver", msg)
 
     def test_missing_required_skill_needs_provisioning_not_a_blanket_refusal(self):
         self.fx.helper(self.fx.A)

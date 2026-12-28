@@ -67,7 +67,9 @@ class Review(unittest.TestCase):
         path.unlink()
         fx.commit(src)
         plan = self.fx.plan("sample")
-        self.assertIn("sensitive historical", plan["rows"]["sample"]["reason"])
+        self.assertEqual(
+            plan["rows"]["sample"]["action"], "INSTALL"
+        )  # deleted history is not received
         self.assertNotIn(path.name, json.dumps(plan))
 
     def test_exact_receipts_only(self):

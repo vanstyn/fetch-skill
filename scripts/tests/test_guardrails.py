@@ -133,11 +133,13 @@ class Guardrails(unittest.TestCase):
         (sibling / "references/origin.json").write_text(
             json.dumps({"schema": 1, "prototype": "original", "replacement": "other"})
         )
-        shell = sources.shell
-
-        def local(script, *args, ssh):
-            self.assertEqual(ssh[-1], "fixture")
-            return shell(script, *args)
+        ssh = self.fx.base / "ssh"
+        ssh.write_text(
+            "#!/bin/sh\nfor last do :; done\n"
+            'printf "call\\n" >> "$HOME/calls"\n'
+            'exec /bin/sh -c "$last"\n'
+        )
+        ssh.chmod(0o700)
 
         def peer(path):
             opt = SimpleNamespace(
@@ -145,11 +147,16 @@ class Guardrails(unittest.TestCase):
             )
             return sources.Peer(opt, self.fx.base, self.fx.B / "skills")
 
-        with patch.object(sources, "shell", side_effect=local) as calls:
+        with fixtures.tools(self.fx.env):
             single = peer(src)
+            self.assertEqual(single.ssh[-1], "fixture")
             self.assertEqual(single.items, {"sample": "sample"})
             self.assertEqual(sources.successors(single), {})
-            self.assertEqual(calls.call_count, 1, "requested notices outside the skill")
+            self.assertEqual(
+                (self.fx.base / "calls").read_text(),
+                "call\n",
+                "requested notices outside the skill",
+            )
             self.assertTrue(single.single)
             # A library containing just one skill must still discover its notices.
             src.rename(self.fx.base / "moved")
@@ -176,6 +183,48 @@ class Guardrails(unittest.TestCase):
         ):
             with self.subTest(prefix=prefix):
                 self.assertIsNone(scan(prefix + value))
+
+    def test_exported_credentials_and_deleted_envrc(self):
+        prefix = b"export SERVICE_" + b"TOKEN" + b'="'
+        policy.inspect_files({"setup.sh": (False, prefix + b'${LOCAL_VALUE}"')})
+        with self.subTest(scan="export"), self.assertRaises(policy.Sensitive):
+            policy.inspect_files({"setup.sh": (False, prefix + b'fixture-value"')})
+        src = self.fx.make()
+        rc = src / ".envrc"
+        rc.write_text("fixture")
+        fixtures.commit(src)
+        rc.unlink()
+        with self.assertRaisesRegex(policy.Sensitive, "historical path"):
+            policy.history(src, fixtures.commit(src))
+
+    def test_history_checks_every_name_even_when_git_reuses_objects(self):
+        for case in ("rename", "duplicate", "moved-tree"):
+            with self.subTest(case=case):
+                src = self.fx.make(case)
+                safe = src / "notes.txt"
+                rc = src / ".envrc"
+                if case == "rename":
+                    rc.write_text("fixture")
+                    fixtures.commit(src)
+                    rc.rename(safe)
+                elif case == "duplicate":
+                    safe.write_text("fixture")
+                    # Ensure Git lists the harmless name first in the same tree walk.
+                    rc = src / "tools/.envrc"
+                    rc.parent.mkdir()
+                    rc.write_bytes(safe.read_bytes())
+                else:
+                    # The same subtree first under a sensitive name, later nested.
+                    rc.mkdir()
+                    (rc / "notes.txt").write_text("fixture")
+                    fixtures.commit(src)
+                    (src / "nested").mkdir()
+                    rc.rename(src / "nested/moved")
+                tip = fixtures.commit(src)
+                with self.assertRaisesRegex(
+                    policy.Sensitive, "^sensitive historical path$"
+                ):
+                    policy.history(src, tip)
 
     def test_quoted_json_continuations_in_files_and_deleted_history(self):
         key = json.dumps("pass" + "word")

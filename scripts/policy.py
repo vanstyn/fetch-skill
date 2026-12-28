@@ -15,7 +15,8 @@ CREDENTIAL_PATTERN = re.compile(
     rb"(?:gh[pousr]_|sk-(?:proj-)?)[A-Za-z0-9_-]{24,}|AKIA[A-Z0-9]{16}|"
     rb"://[^\s/:]+:[^\s/@]+@|authorization:[ \t]*bearer[ \t]+[a-z\d._-]{14,}|"
     # Never consume newlines from ^: each blank line would rescan the whole run.
-    rb'^[ \t]*["\']?(?:[\w.-]*[_-])?(?:password|passwd|api[_-]?key|secret|access[_-]?token|token)'
+    rb'^[ \t]*(?:export[ \t]+)?["\']?(?:[\w.-]*[_-])?'
+    rb"(?:password|passwd|api[_-]?key|secret|access[_-]?token|token)"
     # Allow one line break on either side of a structured colon only for quoted values.
     rb'["\']?[ \t]*(?:[:=][ \t]*["\']?|(?:\r?\n[ \t]*)?:[ \t]*(?:\r?\n[ \t]*)?["\'])'
     rb'(?!\$|\{|<|os\.|getenv|None\b|false\b|true\b)[^\s"\'{}()<>,;]{6,}'
@@ -138,6 +139,7 @@ def sensitive_path(name):
         base
         in {
             ".env",
+            ".envrc",
             ".netrc",
             "credentials.json",
             "id_rsa",
@@ -176,6 +178,32 @@ def inspect_files(files, approved=None):
         )
 
 
+def _check_tree_names(tree, oid):
+    # rev-list gives only one path per object. Each distinct tree, however,
+    # records every immediate name, even for reused blobs and moved subtrees.
+    # Entries are mode SP name NUL binary-oid, not line-delimited paths.
+    check(len(oid) in (40, 64), "invalid history object ID")
+    width = len(oid) // 2
+    pos = 0
+    while pos < len(tree):
+        end = tree.find(b"\0", pos)
+        space = tree.find(b" ", pos, end)
+        check(
+            pos < space < end - 1 and end + 1 + width <= len(tree),
+            "invalid history tree",
+        )
+        if tree[space + 1 : end].lower() in (
+            b".env",
+            b".envrc",
+            b".netrc",
+            b"id_ed25519",
+            b"id_rsa",
+            b"credentials.json",
+        ):
+            raise Sensitive("sensitive historical path")
+        pos = end + 1 + width
+
+
 def history(p, tip, approved=None):
     # Inspect objects reachable from this tip, including deleted content and messages.
     # No output contains the detected literal. Do not infer absence from a clean HEAD.
@@ -185,16 +213,6 @@ def history(p, tip, approved=None):
     paths = []
     for entry in entries:
         obj, _, path = entry.partition(b" ")
-        if path:
-            base = path.lower().split(b"/")[-1]
-            if base in (
-                b".env",
-                b".netrc",
-                b"id_ed25519",
-                b"id_rsa",
-                b"credentials.json",
-            ):
-                raise Sensitive("sensitive historical path")
         ids.append(obj)
         paths.append(path.decode(errors="replace"))
     data = b"\n".join(ids) + b"\n"
@@ -214,12 +232,14 @@ def history(p, tip, approved=None):
     for meta, path in zip(index, paths, strict=True):
         end = raw.index(b"\n", pos)
         check(raw[pos:end] == meta, "history object changed")
-        size = int(meta.split()[2])
-        pos = end + 1 + size
+        oid, kind, size = meta.split()
+        pos = end + 1 + int(size)
         content = raw[end + 1 : pos]
         pos += 1
+        if kind == b"tree":
+            _check_tree_names(content, oid)
         if CREDENTIAL_PATTERN.search(content) and not (
-            meta.split()[1] == b"blob" and _matches(approved, path, content)
+            kind == b"blob" and _matches(approved, path, content)
         ):
             raise Sensitive("sensitive historical content; review privately")
     check(pos == len(raw), "invalid history frame")

@@ -4,7 +4,7 @@ Use `fetch-skill` to pull a skill from another Hermes agent, a folder or a repos
 
 I run several Hermes agents. Usually I just want a change I made on one machine to be available on another. Sometimes both agents have improved the same skill and I want to keep parts of each version. I've been using `fetch-skill` to bring my own copies back together, so I'm sharing it.
 
-**In development (`0.0.12`).** This is new. I've only tested it on macOS agents so far.
+**In development (`0.0.13`).** This is new. I've only tested it on macOS agents so far.
 
 ## Install
 
@@ -52,10 +52,10 @@ Replace `daily-brief` with your skill's name and `desktop` with the SSH host nam
 **Asking for the pull is enough.** `fetch-skill` checks your copy and its dependencies first. If there's no decision to make, it finishes the pull without asking you to approve it again.
 
 - **Already up to date?** If the skill and its dependencies match, there's nothing to install.
-- **New skill or straightforward update?** Hermes installs or updates the skill here, checks the result and tells you what changed. New skills normally arrive as ordinary files.
+- **New skill or straightforward update?** Hermes installs or updates the skill here, checks the result and tells you what changed. New skills arrive through Hermes’ own skill manager.
 - **Both copies changed?** If the changes fit together cleanly and there's no choice about behavior, Hermes can merge them here. If they conflict, it explains the difference, recommends an option and asks what you want to keep. You can suggest your own solution or leave the copies alone.
 
-A request for one skill doesn't authorize replacing uncommitted work, adding other skills or changing which account a skill uses. If there's a problem, Hermes should tell you exactly what needs attention. If you only want to see what would happen, ask it to **compare** instead of pull.
+A request for one skill doesn't authorize discarding conflicting local edits, adding other skills or changing which account a skill uses. If there's a problem, Hermes should tell you exactly what needs attention. If you only want to see what would happen, ask it to **compare** instead of pull.
 
 You can also give it a local or mounted directory, a GitHub repository or another supported repository URL:
 
@@ -102,7 +102,27 @@ Or give it a specific rule for the merge:
 If you just want a published skill as its author ships it, the usual Hermes installer is often enough. Here's when I reach for `fetch-skill` instead:
 
 1. **The skill doesn't need a release.** You can pull directly from another agent's private skills directory. You don't have to publish the skill to a hub or package it for distribution.
-2. **You can ask for a merge based on what the skills do.** The scripts compare files, dependencies and available history. The model running Hermes reads the instructions, code and tests to work out how each copy behaves. It can suggest how to combine them, then try to implement and test the choices you make. A clean file merge alone can't tell you whether a failed forecast will also suppress your calendar summary.
+2. **You can ask for a merge based on what the skills do.** The scripts compare current files and dependencies. You can request a separate history comparison. The model running Hermes reads the instructions, code and tests to work out how each copy behaves. It can suggest how to combine them, then try to implement and test the choices you make. A clean file merge alone can't tell you whether a failed forecast will also suppress your calendar summary.
+
+### What transfers, and what stays put
+
+`fetch-skill` calls the receiving agent’s **actual Hermes `skill_manage` function** through the Hermes tool dispatcher. It doesn’t copy a directory into place or imitate the API with filesystem writes. That’s intentional: when you share an improvement, the other agent should receive only the parts of a skill that Hermes itself can automatically create or edit. The receiver’s validation, approval settings and installed tool hooks still apply.
+
+- **Eligible:** `SKILL.md` at the root and supported text files under `references/`, `scripts/`, `templates/` and `assets/`. The helper checks the receiving runtime’s directory list when available. Hermes has the final say.
+- **Unchanged:** no write, no warning, even for an identical root `README.md`. A pull with nothing to change sends no edit request.
+- **Changed but unsupported:** for example, if `SKILL.md` and a root `README.md` both changed, Hermes can update the instructions and leave the README alone. The report names what it skipped and why. A `LICENSE` or `docs/` file, binary asset, oversized file or executable-bit change may also be outside the API. Review attribution and licensing before sharing. If a required file can’t be transferred, the helper stops rather than installing a known incomplete skill.
+
+An optional omission is different from a refusal. A protected skill, failed safety check or update too large for one atomic Hermes batch stops the pull. If Hermes queues a change for approval, nothing is reported as installed yet. There’s no force mode or direct-write fallback. For a complete published package, including repository files, use the normal Skills Hub installer.
+
+If a script or data file is essential, [declare it in `references/supplements.json`](references/supplements.md). The helper checks literal commands in `SKILL.md` without running them. It can’t reliably infer every dependency from prose or a path assembled at runtime.
+
+### Which copy is compared?
+
+A folder or SSH peer supplies its **current files**, including eligible uncommitted and untracked changes, not just the last Git commit. Use a dedicated skill folder: Git ignore rules aren’t a privacy boundary. A repository URL supplies a committed revision. Neither source is edited.
+
+The skill itself can be a Git checkout. If the working-file reader encounters a `.git` directory or worktree pointer inside a subfolder, it stops rather than including another checkout’s files. See [shared folders and nested repositories](references/enclosed.md).
+
+After a verified write, `fetch-skill` saves a private copy of the source files it applied. That gives the next pull a starting point for merging changes. If two existing copies differ and there’s no such record, it won’t guess which version to keep. A file found only on the receiver stays there unless the helper can trace its removal to a prior transfer. The return trip may need its own decision because the other agent doesn’t have this agent’s records.
 
 ## Combine skills with different names
 
@@ -134,10 +154,10 @@ Hermes works on a private draft on this agent. It tries to turn your decisions i
 
 `fetch-skill` transfers the selected skills, not your entire profile. Keep credentials, private data and machine-specific settings out of the files you share.
 
-- **Runtime:** Hermes with Python 3.11 or later. For a direct connection to another machine, you also need SSH access. See [runtime checks and setup](references/operations.md#runtime-and-scope).
-- **Platforms:** Tested on macOS agents only. Linux, including Linux under WSL, is untested. Native Windows can't run the current pull code: it uses Python's Unix-only [`fcntl`](https://docs.python.org/3/library/fcntl.html) for locking and checks Unix file ownership and permissions.
-- **Do I have to track my skills with Git?** No. New skills normally install as ordinary files. You don't have to create a repository, configure an author or learn Git commands for a normal file transfer.
-- **What if Git isn't installed?** The Skills Hub can download `fetch-skill` from GitHub without the `git` program. The skill itself needs Git behind the scenes, even for plain folders. If Hermes can't find Git, the comparison stops and the pull is blocked. If you see `git config: FileNotFoundError`, ask Hermes to check whether it can run `git --version`. Install Git or make it available to Hermes, then retry.
+- **Runtime:** Hermes with Python 3.11 or later and a compatible native skill manager. Tested with Hermes v1.1.1. A working-directory peer needs SSH access and a system Python 3.11+ interpreter, not a running agent. See [runtime checks and setup](references/operations.md#runtime-and-scope).
+- **Platforms:** Tested on macOS agents only. Linux, including Linux under WSL, is untested. Native Windows lacks the Unix filesystem operations used here.
+- **Do I need Git?** Not for ordinary local or SSH folders. Repository URLs, explicit history diagnostics and the separate library-split rehearsal need Git. A receiver’s own tracking plugin may have additional requirements.
+- **Why did the pull stop?** The report distinguishes a decision, a pending Hermes approval, an omitted file and a failed check. See [results and recovery](references/operations.md#results-and-recovery). Never repeat an uncertain write without inspecting the receiving copy.
 
 ## Upgrade fetch-skill
 
@@ -153,13 +173,13 @@ The Hub updates the package without merging your edits. If Hermes has changed yo
 <details>
 <summary>Optional: keeping version history and managing existing checkouts</summary>
 
-If you already track a skill, `fetch-skill` keeps that arrangement. For a new skill, you can ask for an independent repository. With shared history it prefers a fast-forward and can try a merge in private if both sides changed. A conflict stops installation. For plain files, updates need a verified starting point. File differences alone don't prove which copy is newer.
+The receiver decides how to track changes. An ordinary pull does not initialize, stage, commit or merge an installed Git repository, or copy history from the source. A separate receiver plugin can record successful native edits. Without one, a versioned folder may have uncommitted changes after a pull. An applied Hermes batch is not a Git commit.
 
-A scoped pull from a local or SSH directory can take one skill from a shared library without copying its parent history. A repository URL can bring in all reachable history, including deleted material. Check what you're allowed to share first. You can separately [rehearse splitting a shared library](references/library-split.md) without retiring the original.
+For an explicitly requested history comparison, use `compare --history`. A repository URL can fetch reachable history into private scratch, including deleted material. Check what you’re allowed to share first. You can separately [rehearse splitting a shared library](references/library-split.md) without retiring the original.
 
 If you installed `fetch-skill` itself as a standalone checkout, check `git status -sb` and `git remote -v` there. Use `git pull --ff-only` only with a clean checkout tracking the intended upstream branch. If the histories differ, compare before deciding what to keep.
 
-[Comparison details](references/comparison.md) · [Git conflicts](references/reconciliation.md) · [Trust and dependencies](references/decisions.md) · [Storage and recovery](references/operations.md)
+[Comparison details](references/comparison.md) · [File conflicts](references/reconciliation.md) · [Trust and dependencies](references/decisions.md) · [Storage and recovery](references/operations.md)
 
 </details>
 

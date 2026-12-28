@@ -145,62 +145,11 @@ class InstalledIdentity(unittest.TestCase):
         fx.git(self.dest, "config", "--global", "--unset", "user.email")
         fx.git(self.dest, "config", "--global", "user.useConfigOnly", "true")
 
-    def test_installed_identity_on_preservation_snapshot_and_merge(self):
-        src = self.f.make("tools/sample", git_repo=False)
-        self.f.sync("sample")
-        self.require_email()
-        self.include_user(
-            self.dest / ".git",
-            "receiver.conf",
-            "name = Local\nemail = local@example.invalid",
-        )
-        self.f.env["PULL_SKILL_MODEL_CORE"] = "Example4"
-        (self.dest / "local").touch()
-        (src / "incoming").touch()
-        args = ("sample", "--commit-local", "sample")
-        plan = self.f.plan(*args)
-        row = plan["rows"]["sample"]
-        self.assertEqual(row["action"], "MERGED", row.get("reason"))
-        self.f.apply(plan, *args)
-        expected = "Local|local@example.invalid|Local (Hermes/Example4)|"
-        for tip in ("HEAD^1", "HEAD^2", "HEAD"):
-            saved = fx.git(self.dest, "log", "-1", "--format=%an|%ae|%cn|%ce", tip)
-            self.assertTrue(saved == expected, "wrong installed identity on " + tip)
-
-    def test_staging_identity_cannot_bypass_receiver_config_only(self):
-        src = self.f.make("tools/sample", git_repo=False)
-        self.f.sync("sample")
-        before = e.oid(self.dest)
-        fx.git(self.dest, "config", "--global", "--unset", "user.email")
-        self.include_user(self.dest / ".git", "receiver.conf", "useConfigOnly = true")
-        self.include_user(
-            f"{self.f.B}/pull-skill/", "stage.conf", "email = stage@example.invalid"
-        )
-        # Reading the same snapshot doesn't create a commit or require an identity.
-        self.assertEqual(self.f.plan("sample")["rows"]["sample"]["action"], "IDENTICAL")
-        (src / "incoming").touch()
-        row = self.f.plan("sample")["rows"]["sample"]
-        self.assertEqual(row["action"], "BLOCKED")
-        self.assertEqual(row["reason"], e.IDENTITY_ERROR)
-        self.assertEqual(e.oid(self.dest), before)
-
     def paired_checkouts(self):
         src = self.f.make("tools/sample")
         e.init(self.dest)
         e.integrate(self.dest, e.fetch(self.dest, str(src), "HEAD"))
         return src
-
-    def test_files_and_fast_forward_need_no_identity(self):
-        src = self.paired_checkouts()
-        (src / "incoming").touch()
-        tip = fx.commit(src)
-        self.f.make("plain", git_repo=False)
-        self.require_email()
-        self.f.independent = False
-        rows = self.f.sync("--all", select="sample,plain")["rows"]
-        self.assertEqual(rows["sample"]["action"], "FAST_FORWARD")
-        self.assertEqual(e.oid(self.dest), tip)
-        self.assertEqual(rows["plain"]["layout"], "files")
 
     def test_workspace_honors_installed_and_direct_receiver_identity(self):
         src = self.paired_checkouts()
@@ -212,10 +161,6 @@ class InstalledIdentity(unittest.TestCase):
         self.include_user(
             self.dest / ".git", "receiver.conf", "email = receiver@example.invalid"
         )
-        row = self.f.plan("sample", "--reconcile")["rows"]["sample"]
-        self.assertEqual(row["action"], "RESOLVE_IN_PRIVATE", row.get("reason"))
-        self.assertEqual(row["reconciliation"]["conflicts"], ["change"])
-
         # A direct call has no plan scope. Only the supplied repo has an email.
         (self.f.base / "receiver.conf").write_text("")
         fx.git(self.dest, "config", "user.email", "local@example.invalid")

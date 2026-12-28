@@ -72,6 +72,8 @@ def runtime(args, *, compare):
         env["HERMES_PLATFORM"] = platform
     if session := getenv("HERMES_SESSION_PLATFORM"):
         env["HERMES_SESSION_PLATFORM"] = session
+    if sid := getenv("HERMES_SESSION_ID"):
+        env["HERMES_SESSION_ID"] = sid
     if not compare and (name := getenv("PULL_SKILL_AGENT_NAME")):
         env["PULL_SKILL_AGENT_NAME"] = name
     if not compare and (core := getenv("PULL_SKILL_MODEL_CORE")) is not None:

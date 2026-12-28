@@ -32,6 +32,11 @@ def options(build=False):
         if build
         else __doc__,
     )
+    parser.add_argument(
+        "--history",
+        action="store_true",
+        help="Separate read-only history diagnostics, not the files a pull would receive.",
+    )
     if build:
         parser.add_argument(
             "--decisions",
@@ -49,7 +54,11 @@ def options(build=False):
     parser.add_argument("--user")
     parser.add_argument("--port", type=int)
     parser.add_argument("--hermes-home", default="~/.hermes")
-    parser.add_argument("--ref", default="HEAD", help="peer revision for NAME only")
+    parser.add_argument(
+        "--ref",
+        default="HEAD",
+        help="Git URL: one committed snapshot for NAME and all dependencies in that repository scope, as in inspect and pull. With --history: NAME only; dependencies use the default exchange ref.",
+    )
     parser.add_argument("--subdir")
     parser.add_argument("--allow-http", action="store_true")
     parser.add_argument("--details", action="store_true")
@@ -132,6 +141,16 @@ def dirty_tip(peer, n):
     return data[1]
 
 
+def git_scope(peer, n):
+    # Installation-relative names can omit a leading skills/ or a selected subtree.
+    return {
+        "scope": "committed snapshot",
+        "source_revision": peer.rev,
+        "ref": peer.exchange_ref,
+        "subdir": peer.subs[n],
+    }
+
+
 def snapshot(peer, n, p, *, ref="HEAD"):
     if n not in peer.items:
         return {"state": "ABSENT"}, {}
@@ -142,9 +161,7 @@ def snapshot(peer, n, p, *, ref="HEAD"):
         peer.opt = SimpleNamespace(**(vars(peer.opt) | {"ref": ref}))
     side = {"path": peer.items[n]}
     if peer.bundle:
-        side.update(
-            source_revision=peer.rev, subdir=peer.subs[n], ref=peer.exchange_ref
-        )
+        side.update(git_scope(peer, n))
     dirty = False
     try:
         tip, files, _ = peer.acquire(n, p)
@@ -370,7 +387,7 @@ def assess(p, n, left, right, row, work):
             )
         if side.get("outside_required"):
             reasons.append(
-                "required supplement: review metadata, approve exact --extra paths, then re-inspect"
+                "required supplement: review the actual working files and re-inspect"
             )
         if row["relation"] == "DIVERGED_CLEAN":
             source = e.tree_files(p, row["trial_tree"])
@@ -505,6 +522,11 @@ def capability(here, peer, p):
                     "scripts/layout.py",
                     "scripts/compare_skill.py",
                     "scripts/pull_skill.py",
+                    "scripts/file_compare.py",
+                    "scripts/file_merge.py",
+                    "scripts/file_peer.py",
+                    "scripts/skill_delta.py",
+                    "scripts/hermes_api.py",
                     "scripts/engine.py",
                     "scripts/reconcile.py",
                     "scripts/handoff.py",
@@ -518,7 +540,7 @@ def capability(here, peer, p):
             ),
             "local helper not ready",
         )
-        out = {"tip": a["tip"], "path": a["path"], "version": a["version"]}
+        out = {k: a[k] for k in ("tip", "tree", "path", "version")}
         if n not in peer.items:
             # A bootstrap is an installation even outside the named graph.
             absent = ({"state": "ABSENT"}, {})
@@ -650,7 +672,7 @@ def transfer_review(p, left, right, row, peer_os):
         row["next"] = "STOP"
 
 
-def dependency_review(rows, peer_os):
+def dependency_review(rows, peer_os, *, file_mode=False):
     for direction, side, target in (
         ("REMOTE_PULL", "local", peer_os),
         ("LOCAL_PULL", "remote", continuity.HOST),
@@ -659,12 +681,23 @@ def dependency_review(rows, peer_os):
             n: r.get("trial_links", r.get(side, {}).get("links", {}))
             for n, r in rows.items()
         }
+        # Only explicitly required edges make a missing skill a file blocker;
+        # inferred references and conditional needs still warrant review.
+        declared = (
+            {
+                n: {k: kind for k, kind in links.items() if kind == "required"}
+                for n, links in graph.items()
+            }
+            if file_mode
+            else {}
+        )
         for name, row in rows.items():
             if row["next"] != direction and not (
                 direction == "LOCAL_PULL" and row["next"] == "RECONCILE_LOCALLY_FIRST"
             ):
                 continue
             concerns = []
+            required = continuity.dependencies(declared, name) if file_mode else ()
             for n in continuity.dependencies(graph, name):
                 child = rows[n]
                 # A retained newer dependency can differ from the source copy.
@@ -690,6 +723,8 @@ def dependency_review(rows, peer_os):
                 ):
                     concerns.append(n)
                 if child["relation"] == "MISSING_BOTH":
+                    if n in required:
+                        row["next"] = "STOP"
                     row["review"].append(
                         "Locate and provision required skill separately; keep pending until reviewed: "
                         + n
@@ -748,22 +783,23 @@ def local_work(row, name):
             "Resolve the named safety or contract issue first; do not choose one side wholesale."
         )
         return
-    flags = ["--reconcile"] if diverged else []
-    if b["state"] == "DIRTY" or row.get("baseline_review"):
-        flags.append("--personal-peer")
-    if b["state"] == "DIRTY":
-        flags += ["--committed-source", b["tip"]]
-    if row.get("baseline_review"):
-        flags += ["--review-baseline", name]
     row["local_work"] = (
-        "With authority for both histories and prior trust where required: inspect the named skill via fetch-skill with "
-        + " ".join(flags)
+        "History evidence only. Compare working files before a native transfer."
         + (
-            ". Review both deltas, resolve and test here, then --resolved."
+            " With owner approval, review both deltas and test a private synthesis."
             if diverged
-            else ". Review the pinned committed update and run local tests."
+            else ""
         )
-        + " Recompare before a return pull. Pending edits are never included."
+        + (
+            " Pending work was excluded from this committed snapshot " + b["tip"] + "."
+            if b["state"] == "DIRTY"
+            else ""
+        )
+        + (
+            " Historical exceptions require separate safety review; no native bypass."
+            if row.get("baseline_review")
+            else ""
+        )
     )
 
 
@@ -790,10 +826,16 @@ def report(opt):
     root = home / "skills"
     check(root.is_dir() and not root.is_symlink(), "check active profile")
     scratch = home / "cache/scratch"
-    check(scratch.resolve() == scratch, "linked scratch directory")
+    import hermes_api
+
+    hermes_api.check_workspace(scratch)
     scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(prefix="compare-", dir=scratch) as d:
         work = Path(d)
+        if not opt.history:
+            import file_compare
+
+            return file_compare.report(opt, work, home)
         if getattr(opt, "source_name", None) is not None:
             return consolidate.pair(opt, work, root)
         check(
@@ -813,7 +855,7 @@ def report(opt):
             }
             if opt.handoff:
                 result["handoff"] = (
-                    "STOP: diagnosis only. For a receiver import, review the scoped --from-library mode and explicitly name approved pending files. Do not fetch the entire parent."
+                    "STOP: history diagnosis only. Inspect the working directory for a file transfer, without fetching its parent."
                 )
             return result
         peer = s.Peer(opt, work, root)

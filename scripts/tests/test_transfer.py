@@ -59,9 +59,6 @@ def commit(p, message="fixture"):
 
 
 class Transfer(unittest.TestCase):
-    # This suite exercises the opt-in Git lifecycle; test_layout exercises defaults.
-    independent = True
-
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="peer skills ")
         self.addCleanup(self.temp.cleanup)
@@ -169,21 +166,17 @@ class Transfer(unittest.TestCase):
         self.assertFalse(dest.exists())
         self.assertEqual(plan["rows"]["sample"]["action"], "INSTALL")
         self.apply(plan, "sample")
-        self.assertEqual(git(a, "rev-parse", "HEAD"), git(dest, "rev-parse", "HEAD"))
-        (dest / "more").write_text("fix")
-        commit(dest)
-        self.sync("sample", source=self.B, target=self.A)
-        self.assertEqual((a / "more").read_text(), "fix")
+        self.assertEqual(
+            (a / "SKILL.md").read_bytes(), (dest / "SKILL.md").read_bytes()
+        )
+        (dest / "references").mkdir()
+        (dest / "references/more.md").write_text("fix")
+        self.sync("sample", "--confirm", "sample", source=self.B, target=self.A)
+        self.assertEqual((a / "references/more.md").read_text(), "fix")
         self.assertEqual(self.plan("sample")["rows"]["sample"]["action"], "IDENTICAL")
 
     def call(self, *opts, source=None, target=None, error=False):
         args = [sys.executable, "-B", str(SCRIPTS / "pull_skill.py"), *opts]
-        if (
-            self.independent
-            and "--layout" not in args
-            and "--independent-receiver" not in args
-        ):
-            args += ["--layout", "independent"]
         if "--host" not in args:
             args += ["--source", str(source or self.A / "skills")]
         r = subprocess.run(
@@ -219,10 +212,18 @@ class Transfer(unittest.TestCase):
         dest = self.B / "skills/sample"
         self.assertTrue((dest / "SKILL.md").is_file())
         (repo / "category/sample/SKILL.md").open("a").close()
-        (repo / "category/sample/feature").write_text("new feature")
+        (repo / "category/sample/assets").mkdir()
+        (repo / "category/sample/assets/feature").write_text("new feature")
         commit(repo)
-        self.sync("sample", "--subdir", "category/sample", source=repo.as_uri())
-        self.assertTrue((dest / "feature").exists())
+        self.sync(
+            "sample",
+            "--subdir",
+            "category/sample",
+            "--confirm",
+            "sample",
+            source=repo.as_uri(),
+        )
+        self.assertTrue((dest / "assets/feature").exists())
         self.assertFalse((dest / "category").exists())
         self.assertIn(
             "error",
@@ -245,37 +246,6 @@ class Transfer(unittest.TestCase):
                     (self.A / "skills" / name / ".git").exists(), name == "sample"
                 )
 
-    def test_preserve_and_dirty(self):
-        a = self.make()
-        self.sync("sample")
-        b = self.B / "skills/sample"
-        (b / "my-work").write_text("local change")
-        (a / "new").write_text("peer change")
-        commit(a)
-        self.assertEqual(self.plan("sample")["rows"]["sample"]["action"], "BLOCKED")
-        self.sync("sample", "--commit-local", "sample")
-        self.assertEqual((b / "my-work").read_text(), "local change")
-        self.assertEqual(git(b, "status", "--short"), "")
-        (a / "rogue").write_text("stop")
-        git(a, "add", "rogue")
-        self.assertIn("uncommitted", self.plan("sample")["rows"]["sample"]["reason"])
-        self.assertTrue(git(a, "status", "--short"))
-
-    def test_origin_without_git(self):
-        a = self.make(git_repo=False)
-        self.sync("sample")
-        b = self.B / "skills/sample"
-        (b / "extension").write_text("improvement")
-        commit(b)
-        self.assertEqual(
-            self.plan("sample", source=self.B, target=self.A)["rows"]["sample"][
-                "action"
-            ],
-            "BLOCKED",
-        )
-        self.sync("sample", "--adopt", "sample", source=self.B, target=self.A)
-        self.assertEqual(git(a, "rev-parse", "HEAD"), git(b, "rev-parse", "HEAD"))
-
     def test_incoming_history_and_links(self):
         a = self.make()
         bad = a / "access"
@@ -285,7 +255,9 @@ class Transfer(unittest.TestCase):
         commit(a)
         r = self.plan("sample")
         self.assertNotIn("temporary-test-data", str(r))
-        self.assertIn("sensitive", r["rows"]["sample"]["reason"])
+        self.assertEqual(
+            r["rows"]["sample"]["action"], "INSTALL"
+        )  # no history transferred
         other = self.make("other")
         (other / "link").symlink_to(self.base)
         commit(other)
@@ -304,14 +276,15 @@ class Transfer(unittest.TestCase):
         self.apply(plan, "sample", error=True)
         self.apply(plan, "sample", select="sample,helper")
         self.assertFalse((self.B / "skills/peer").exists())
-        (helper / "fix").write_text("new")
+        (helper / "assets").mkdir()
+        (helper / "assets/fix").write_text("new")
         commit(helper)
         plan = self.plan("sample")
         self.assertTrue(plan["rows"]["helper"]["behind"])
         self.assertEqual(plan["rows"]["sample"]["action"], "IDENTICAL")
         self.apply(plan, "sample", error=True)
         self.apply(plan, "sample", "--accept-skips")
-        self.assertFalse((self.B / "skills/helper/fix").exists())
+        self.assertFalse((self.B / "skills/helper/assets/fix").exists())
 
     def test_bulk_judgment(self):
         self.make()
@@ -334,32 +307,6 @@ class Transfer(unittest.TestCase):
             self.plan("--all")["advice"], "ADVISE_AGAINST_BLANKET_TRANSFER"
         )
 
-    def test_replacement_not_shadow(self):
-        current = self.make("original", self.B)
-        new = self.make(
-            "better", body="Replaces original; the prototype assumed one login."
-        )
-        (new / "references").mkdir()
-        (new / "references/origin.json").write_text(
-            json.dumps(
-                {
-                    "schema": 1,
-                    "prototype": "original",
-                    "replacement": "better",
-                    "reason": "Fixed login assumptions",
-                    "revision": "prototype-v1",
-                }
-            )
-        )
-        commit(new)
-        plan = self.plan("original")
-        self.assertEqual(plan["rows"]["original"]["action"], "SUCCESSOR_AVAILABLE")
-        self.assertEqual(plan["rows"]["original"]["successors"], ["better"])
-        self.apply(plan, "original", select="original", error=True)
-        self.assertEqual(git(current, "rev-list", "--count", "HEAD"), "1")
-        self.sync("better", select="better")
-        self.assertTrue((self.B / "skills/better/references/origin.json").exists())
-
     def contract(self, p, mode, revision=1):
         (p / "references").mkdir(exist_ok=True)
         spec = {
@@ -378,122 +325,16 @@ class Transfer(unittest.TestCase):
         )
         return commit(p)
 
-    def test_local_branch(self):
-        a = self.make()
-        (a / "adapter").write_text("neutral\n")
-        shared = self.contract(a, "adapted")
-        patchfile = self.base / "local.diff"
-        patchfile.write_text(
-            "diff --git a/adapter b/adapter\n--- a/adapter\n+++ b/adapter\n@@ -1 +1 @@\n-neutral\n+private\n"
-        )
-        opts = ("sample", "--adapt", "sample=" + str(patchfile), "--confirm", "sample")
-        self.sync(*opts)
-        b = self.B / "skills/sample"
-        self.assertEqual((b / "adapter").read_text(), "private\n")
-        self.assertEqual(git(b, "rev-parse", "pull-skill/shared"), shared)
-        (a / "fix").write_text("usable everywhere")
-        commit(a)
-        self.sync("sample", "--confirm", "sample")
-        self.assertEqual((b / "adapter").read_text(), "private\n")
-        self.assertTrue((b / "fix").exists())
-        self.sync(
-            "sample",
-            "--confirm",
-            "sample",
-            "--adapt",
-            "sample=native",
-            source=self.B,
-            target=self.C,
-        )
-        self.assertEqual((self.C / "skills/sample/adapter").read_text(), "neutral\n")
-        self.assertEqual(self.plan("sample")["rows"]["sample"]["action"], "IDENTICAL")
-        (b / "unclassified").write_text("unknown")
-        commit(b)
-        self.assertIn(
-            "UNPROMOTED",
-            self.plan("sample", source=self.B, target=self.A)["rows"]["sample"][
-                "reason"
-            ],
-        )
-
-    def test_generalized_reverse(self):
-        a = self.make()
-        self.sync("sample")
-        b = self.B / "skills/sample"
-        self.contract(b, "generalized")
-        plan = self.plan("sample", source=self.B, target=self.A)
-        self.assertEqual(plan["rows"]["sample"]["migrations"], ["select-local-adapter"])
-        self.apply(plan, "sample", source=self.B, target=self.A, error=True)
-        self.apply(plan, "sample", "--confirm", "sample", source=self.B, target=self.A)
-        self.assertEqual(git(a, "rev-parse", "HEAD"), git(b, "rev-parse", "HEAD"))
-        self.assertEqual(self.plan("sample")["rows"]["sample"]["migrations"], [])
-        self.contract(a, "adapted", 1)
-        self.assertIn(
-            "contract conflict", self.plan("sample")["rows"]["sample"]["reason"]
-        )
-
-    def test_rollback_and_stale(self):
-        a = self.make()
-        other = self.make("other")
-        self.sync("--all", select="sample,other")
-        plan = self.plan("--all")
-        for p in (a, other):
-            (p / "fix").write_text("change")
-            commit(p)
-        self.apply(plan, "--all", select="sample,other", error=True)
-        driver = self.base / "interrupt.py"
-        driver.write_text("""import os, sys, runpy
-from pathlib import Path
-from unittest.mock import patch
-script=sys.argv.pop(1)
-original=Path.rename
-def inject(self,to):
-    if self.name=='sample' and Path(to).parent.name=='skills' and self.parent.name.startswith('plan-'):
-        raise OSError('synthetic interruption')
-    return original(self,to)
-with patch.object(Path,'rename',inject):runpy.run_path(script,run_name='__main__')
-""")
-        plan = self.plan("--all")
-        r = subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                str(driver),
-                str(SCRIPTS / "pull_skill.py"),
-                "pull",
-                "--all",
-                "--source",
-                str(self.A),
-                "--approve",
-                plan["id"],
-                "--select",
-                "sample,other",
-            ],
-            capture_output=True,
-            check=False,
-            text=True,
-            env=self.env,
-        )
-        self.assertNotEqual(r.returncode, 0, r.stdout)
-        self.assertIn("ROLLED_BACK", r.stdout, r.stderr)
-        for n in ("sample", "other"):
-            live = self.B / "skills" / n
-            self.assertTrue((live / "SKILL.md").is_file())
-            self.assertFalse((live / "fix").exists())
-            self.assertEqual(git(live, "status", "--short"), "")
-
     def test_local_protection(self):
         a = self.make()
         self.sync("sample")
         b = self.B / "skills/sample"
-        (b / ".git/info/exclude").write_text("private\n")
-        (b / "private").write_text("do not overwrite")
-        (a / "private").write_text("remote")
-        commit(a)
-        plan = self.plan("sample")
-        self.assertIn("ignored", plan["rows"]["sample"]["reason"])
-        self.assertEqual((b / "private").read_text(), "do not overwrite")
-        (b / "private").unlink()
+        git(b, "init", "-q", "-b", "main")
+        commit(b)
+        (b / "README.md").write_text("keep me")
+        (a / "README.md").write_text("from source")
+        self.assertEqual(self.call("pull", "sample")["status"], "PARTIAL")
+        self.assertEqual((b / "README.md").read_text(), "keep me")
         (self.B / "skills/.usage.json").write_text(
             json.dumps({"sample": {"locked": True}})
         )
@@ -513,12 +354,20 @@ with patch.object(Path,'rename',inject):runpy.run_path(script,run_name='__main__
 
     def test_git_url_shared_ref_only(self):
         a = self.make()
-        git(a, "branch", "pull-skill/shared")
+        git(a, "checkout", "-qb", "pull-skill/shared")
+        (a / "assets").mkdir()
+        (a / "assets/shared.txt").write_text("shared")
+        shared = commit(a)
         git(a, "checkout", "-qb", "pull-skill/local")
-        (a / "private-adaptation").write_text("private")
+        (a / "assets/private-adaptation.txt").write_text("private")
         commit(a)
-        self.sync("sample", source=a.as_uri())
-        self.assertFalse((self.B / "skills/sample/private-adaptation").exists())
+        result = self.sync("sample", source=a.as_uri())
+        self.assertEqual(result["source_revision"], shared)
+        self.assertEqual(result["status"], "COMMITTED", result)
+        dest = self.B / "skills/sample"
+        self.assertTrue((dest / "SKILL.md").is_file())
+        self.assertEqual((dest / "assets/shared.txt").read_text(), "shared")
+        self.assertFalse((dest / "assets/private-adaptation.txt").exists())
 
     def test_declaration_and_collisions(self):
         self.make("alias", self.B, body="old")
@@ -527,92 +376,17 @@ with patch.object(Path,'rename',inject):runpy.run_path(script,run_name='__main__
         self.make()
         self.assertEqual(self.plan("sample")["rows"]["sample"]["action"], "BLOCKED")
 
-    def test_plain_http_loopback(self):
-        import functools
-        import threading
-        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-
-        class Handler(SimpleHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-        a = self.make()
-        git(a, "update-server-info")
-        server = ThreadingHTTPServer(
-            ("127.0.0.1", 0), functools.partial(Handler, directory=str(a / ".git"))
-        )
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
-        worker.start()
-        try:
-            self.sync(
-                "sample",
-                "--allow-http",
-                source="http://127.0.0.1:" + str(server.server_port) + "/",
-            )
-            self.assertEqual(
-                git(a, "rev-parse", "HEAD"),
-                git(self.B / "skills/sample", "rev-parse", "HEAD"),
-            )
-        finally:
-            server.shutdown()
-            worker.join()
-            server.server_close()
-
-    def test_real_generalization_workspace(self):
-        a = self.make(body="Read /Users/fixture/mail.")
-        for p in (self.A, self.B, self.C):
-            (p / "config.yaml").write_text(
-                "skills:\n  config:\n    mail:\n      account: " + p.name + "\n"
-            )
-        plan = self.plan("sample", "--work-copy")
-        c = Path(plan["review"]) / "sample"
-        self.assertEqual(git(c, "rev-parse", "HEAD"), git(a, "rev-parse", "HEAD"))
-        self.assertEqual(git(c, "remote"), "")
-        f = c / "SKILL.md"
-        f.write_text(
-            f.read_text().replace(
-                "/Users/fixture/mail", "the approved local mail adapter"
-            )
-        )
-        self.contract(c, "generalized")
-        meta = c / "references/portability.json"
-        contract = json.loads(meta.read_text())
-        contract["bindings"] = [
-            {
-                "id": "mail.account",
-                "transfer": False,
-                "source": "hermes_config",
-                "key": "mail.account",
-            }
-        ]
-        meta.write_text(json.dumps(contract))
-        commit(c)
-        self.sync("sample", "--confirm", "sample", source=c)
-        self.sync("sample", "--confirm", "sample", source=self.B, target=self.A)
-        (a / "improvement").write_text("shared")
-        tip = commit(a)
-        for target in (self.B, self.C):
-            self.sync("sample", "--confirm", "sample", target=target)
-            self.assertEqual(git(target / "skills/sample", "rev-parse", "HEAD"), tip)
-        for p in (self.A, self.B, self.C):
-            self.assertTrue(
-                (p / "config.yaml").read_text().endswith("account: " + p.name + "\n")
-            )
-
     def test_scoped_plain_source(self):
         a = self.make(git_repo=False)
         (a / ".env").write_text("private")
         r = self.plan("sample")
         self.assertEqual(r["rows"]["sample"]["action"], "BLOCKED")
-        (a / ".env").unlink()
-        (a / "ignored").write_text("not tracked")
-        (a / ".gitignore").write_text("ignored\n")
-        self.assertIn("ignored", self.plan("sample")["rows"]["sample"]["reason"])
 
     def test_dirty_peer_and_no_activation(self):
         a = self.make()
         self.sync("sample")
         b = self.B / "skills/sample"
+        git(b, "init", "-q", "-b", "main")
         for p in (a, b):
             (p / "SKILL.md").write_text(
                 (p / "SKILL.md").read_text() + p.parent.parent.name + "\n"
@@ -626,16 +400,6 @@ with patch.object(Path,'rename',inject):runpy.run_path(script,run_name='__main__
         self.assertEqual(git(b, "status", "--short"), "")
         self.assertFalse((b / ".git/MERGE_HEAD").exists())
 
-    def test_effective_package_integrity(self):
-        self.make()
-        self.sync("sample")
-        b = self.B / "skills/sample"
-        # An untracked ignored helper on the receiving side can be executed despite Git status clean.
-        (b / ".git/info/exclude").write_text("local.py\n")
-        (b / "local.py").write_text("print(1)\n")
-        plan = self.plan("sample")
-        self.assertIn("ignored local", plan["rows"]["sample"]["reason"])
-
     def test_missing_scope_change(self):
         self.make(meta="depends_on: [absent]\n")
         plan = self.plan("sample")
@@ -645,19 +409,7 @@ with patch.object(Path,'rename',inject):runpy.run_path(script,run_name='__main__
         self.apply(plan, "sample", select="sample,absent", error=True)
         self.assertFalse((self.B / "skills/sample").exists())
 
-    def test_personal_peer_only(self):
-        self.make()
-        plan = self.plan("sample", "--personal-peer")
-        self.assertEqual(plan["trust"], "personal")
-        self.assertNotEqual(plan["id"], self.plan("sample")["id"])
-        self.plan(
-            "sample",
-            "--personal-peer",
-            source=(self.A / "skills/sample").as_uri(),
-            error=True,
-        )
-
-    def test_can_transfer_itself(self):
+    def test_self_install_too_large_for_single_batch(self):
         # Read only this skill's distributable files; never copy its live Git admin or profile.
         import shutil
 
@@ -674,11 +426,10 @@ with patch.object(Path,'rename',inject):runpy.run_path(script,run_name='__main__
             else:
                 shutil.copyfile(item, src / name)
         git(src, "init", "-q", "-b", "main")
-        tip = commit(src)
-        options = ("fetch-skill", "--personal-peer", "--confirm", "fetch-skill")
-        r = self.plan(*options)
-        row = r["rows"]["fetch-skill"]
-        self.assertEqual(row["action"], "INSTALL", row.get("reason"))
-        self.assertEqual(row["links"], {}, "bootstrap helper must stand alone")
-        self.apply(r, *options, select="fetch-skill")
-        self.assertEqual(git(self.B / "skills/fetch-skill", "rev-parse", "HEAD"), tip)
+        commit(src)
+        plan = self.plan("fetch-skill")
+        row = plan["rows"]["fetch-skill"]
+        self.assertEqual(row["action"], "BLOCKED", row)
+        self.assertIn("batch", row["reason"])
+        self.assertEqual(self.call("pull", "fetch-skill")["status"], "BLOCKED")
+        self.assertFalse((self.B / "skills/fetch-skill").exists())

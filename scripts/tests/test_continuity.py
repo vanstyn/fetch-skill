@@ -22,97 +22,6 @@ Windows: unsupported - native launcher not ported.
 
 
 class Continuity(unittest.TestCase):
-    def test_enclosing_diagnosis_is_scoped_and_never_a_transfer(self):
-        lib = self.fx.A / "skills"
-        d = self.fx.make(
-            "group/sample",
-            git_repo=False,
-            meta="version: 0.1\nplatforms: [macos]\n",
-            body="Use ~/separate-tools with work/runner.py and work/render.py. Use pdfinfo.",
-        )
-        fx.git(lib, "init", "-q", "-b", "main")
-        base = fx.commit(lib)
-        (d / "SKILL.md").write_text("LOCAL DRAFT NOT IN GIT")
-        (d / "private.txt").write_text("private contents")
-        (lib / "sibling").write_text("not requested")
-        args = ("sample", "--diagnose-enclosing")
-        normal = self.fx.plan("sample")["rows"]["sample"]
-        self.assertNotIn("enclosing", normal)
-        report = self.fx.plan(*args)
-        row = report["rows"]["sample"]
-        self.assertEqual(row["action"], "BLOCKED")
-        details = row["enclosing"]
-        self.assertEqual(details["revision"], base)
-        self.assertEqual(details["subdir"], "group/sample")
-        self.assertEqual(details["version"], "0.1")
-        self.assertEqual(
-            details["status"], {"untracked": 1, "unstaged": 1, "staged": 0}
-        )
-        self.assertEqual(details["transfer"]["external_program_hints"], 2)
-        self.assertIn("external-project", details["transfer"]["signals"])
-        self.assertIn("poppler", details["transfer"]["signals"])
-        for word in ["private.txt", "LOCAL DRAFT", "sibling", "separate-tools"]:
-            self.assertNotIn(word, json.dumps(report))
-        self.fx.apply(report, *args, error=True)
-        self.assertFalse((self.fx.B / "skills/group/sample").exists())
-        self.fx.plan("--all", "--diagnose-enclosing", error=True)
-
-    def test_enclosing_rejects_bad_prefix_before_reading_blob(self):
-        import shlex
-        import shutil
-
-        lib = self.fx.A / "skills"
-        paths = [
-            self.fx.make(f"{category}/sample", git_repo=False)
-            for category in ("a/b", "Upper", "_group", "x" * 65, "bad\ngroup", "café")
-        ]
-        fx.git(lib, "init", "-q", "-b", "main")
-        fx.commit(lib)
-        wrapper = self.fx.base / "git"
-        real = shlex.quote(shutil.which("git", path=self.fx.env["PATH"]))
-        wrapper.write_text(
-            f'#!/bin/sh\nexport GIT_TRACE="$HOME/trace"\nexec {real} "$@"\n'
-        )
-        wrapper.chmod(0o700)
-        trace = self.fx.base / "trace"
-        with fx.tools(self.fx.env):
-            for path in paths:
-                with self.subTest(path=path):
-                    trace.write_text("")
-                    self.fx.plan(
-                        "sample", "--diagnose-enclosing", source=path, error=True
-                    )
-                    commands = trace.read_text()
-                    self.assertIn("--show-prefix", commands)
-                    self.assertNotIn("cat-file", commands)
-
-    def test_diagnostic_ssh_double_never_reads_overlay_or_git_url(self):
-        lib = self.fx.A / "skills"
-        self.fx.make("sample", git_repo=False, meta="version: 1.0\n")
-        fx.git(lib, "init", "-q", "-b", "main")
-        fx.commit(lib)
-        ssh = self.fx.base / "ssh"
-        ssh.write_text('#!/bin/sh\nfor last do :; done\nexec sh -c "$last"\n')
-        ssh.chmod(0o700)
-        args = (
-            "sample",
-            "--diagnose-enclosing",
-            "--host",
-            "fixture",
-            "--hermes-home",
-            str(self.fx.A),
-        )
-        with fx.tools(self.fx.env):
-            row = self.fx.plan(*args)["rows"]["sample"]
-            self.assertEqual(row["enclosing"]["version"], "1.0")
-            self.assertIsNone(row["enclosing"]["transfer"]["decisions"])
-            fx.git(lib, "branch", "pull-skill/shared")
-            self.fx.plan(*args, error=True)
-        err = self.fx.plan(
-            "sample", "--diagnose-enclosing", source=lib.as_uri(), error=True
-        )
-        self.assertIn("not a Git endpoint", err["error"])
-
     def setUp(self):
         self.fx = fx.Transfer()
         self.addCleanup(self.fx.doCleanups)
@@ -128,14 +37,14 @@ class Continuity(unittest.TestCase):
         fx.commit(src)
         plan = self.fx.plan("sample", "--review")
         row = plan["rows"]["sample"]
-        self.assertEqual(row["action"], "FAST_FORWARD")
+        self.assertEqual(row["action"], "UPDATE_FILES")
         self.assertEqual(row.get("new_decisions"), ["read-only"])
         self.assertEqual(row["links"], {})
         self.assertTrue(row["review_required"])
         self.assertEqual(row["transfer"]["decisions"][0]["claims"]["linux"], "untested")
         self.assertNotIn("preview only", json.dumps(plan))
         self.fx.apply(plan, "sample", error=True)
-        self.assertEqual(fx.git(dest, "rev-parse", "HEAD"), first)
+        self.assertFalse((dest / NOTES).exists())
         self.fx.apply(plan, "sample", "--confirm", "sample")
         self.assertEqual((src / NOTES).read_bytes(), (dest / NOTES).read_bytes())
         self.assertEqual(self.fx.plan("sample")["rows"]["sample"]["new_decisions"], [])
@@ -172,25 +81,14 @@ class Continuity(unittest.TestCase):
         fx.commit(src)
         self.assertEqual(self.fx.plan("sample")["rows"]["sample"]["action"], "BLOCKED")
 
-    def test_dirty_preservation_cannot_discard_a_local_decision(self):
-        self.fx.make()
-        self.fx.sync("sample")
-        dest = self.fx.B / "skills/sample"
-        (dest / "references").mkdir()
-        (dest / NOTES).write_text(entry("sample", fx.git(dest, "rev-parse", "HEAD")))
-        fx.commit(dest)
-        (dest / NOTES).unlink()
-        row = self.fx.plan("sample", "--commit-local", "sample")["rows"]["sample"]
-        self.assertEqual(row["action"], "BLOCKED")
-        self.assertIn("decision", row["reason"])
-
     def test_browser_dependency_demands_a_matrix_not_an_os_guess(self):
         self.fx.make(meta="depends_on: [browser-kit]\n")
         kit = self.fx.make("browser-kit", meta="platforms: [macos, linux]\n")
-        (kit / "runner.py").write_text(
+        (kit / "scripts").mkdir()
+        (kit / "scripts/runner.py").write_text(
             "from camoufox.sync_api import Camoufox\n# Playwright proxy headless=False\n# osascript\n"
         )
-        (kit / "requirements.txt").write_text("camoufox\n")
+        (kit / "scripts/requirements.txt").write_text("camoufox\n")
         fx.commit(kit)
         rows = self.fx.plan("sample")["rows"]
         row = rows["browser-kit"]
@@ -231,40 +129,6 @@ class Continuity(unittest.TestCase):
         row = self.fx.plan("sample")["rows"]["sample"]
         self.assertEqual(row["action"], "BLOCKED")
         self.assertEqual(row["transfer"]["matrix"][os_name], "excluded")
-
-    def test_same_os_notes_are_reviewable_committed_and_round_trip(self):
-        import pathlib
-
-        src = self.fx.make(body="Use the interactive browser, Camoufox and a proxy.")
-        tip = fx.git(src, "rev-parse", "HEAD")
-        target = self.fx.B / "skills/sample"
-        args = ("sample", "--document-platform", "sample")
-        plan = self.fx.plan(*args, "--review")
-        row = plan["rows"]["sample"]
-        self.assertEqual(row["action"], "DOCUMENTED")
-        draft = (pathlib.Path(plan["review"]) / "sample" / NOTES).read_text()
-        self.assertIn("camoufox", draft)
-        self.assertIn("Linux: untested", draft)
-        self.assertIn("Windows: untested", draft)
-        self.assertIn("macOS: untested", draft)
-        self.assertNotIn(str(self.fx.base), draft)
-        self.assertNotIn("camoufox", (src / "SKILL.md").read_text())
-        self.fx.apply(plan, *args, error=True)
-        self.assertFalse(target.exists())
-        self.fx.apply(plan, *args, "--confirm", "sample")
-        self.assertEqual((target / NOTES).read_text(), draft)
-        self.assertEqual(fx.git(target, "rev-parse", "HEAD^"), tip)
-        self.assertFalse((src / NOTES).exists())
-        self.assertEqual(self.fx.plan(*args)["rows"]["sample"]["action"], "LOCAL_AHEAD")
-        back = self.fx.plan("sample", source=self.fx.B, target=self.fx.A)
-        self.assertEqual(back["rows"]["sample"]["action"], "FAST_FORWARD")
-        self.fx.apply(
-            back, "sample", "--confirm", "sample", source=self.fx.B, target=self.fx.A
-        )
-        self.assertEqual((src / NOTES).read_text(), draft)
-        self.assertEqual(
-            (src / "SKILL.md").read_bytes(), (target / "SKILL.md").read_bytes()
-        )
 
     def test_decision_record_is_not_a_supplement(self):
         import engine as e

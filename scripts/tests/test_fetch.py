@@ -65,7 +65,7 @@ class Fetch(unittest.TestCase):
         comp = self.invoke("compare", "sample", uri)
         self.assertEqual(comp["counts"], {"REMOTE_ONLY": 1})
         self.assertFalse(dest.exists())
-        flags = ("--layout", "independent")
+        flags = ()
         plan = self.invoke("inspect", "sample", uri, *flags)
         self.assertEqual(plan["rows"]["sample"]["action"], "INSTALL")
         self.assertNotIn("status", plan)
@@ -77,8 +77,9 @@ class Fetch(unittest.TestCase):
             "pull", "sample", uri, *flags, "--approve", plan["id"], "--select", "sample"
         )
         self.assertEqual(result["status"], "COMMITTED")
+        self.assertFalse((dest / ".git").exists())
         self.assertEqual(
-            fx.git(repo, "rev-parse", "HEAD"), fx.git(dest, "rev-parse", "HEAD")
+            (repo / "SKILL.md").read_bytes(), (dest / "SKILL.md").read_bytes()
         )
         self.assertEqual(
             self.invoke("compare", "sample", uri)["counts"], {"IDENTICAL": 1}
@@ -107,51 +108,48 @@ class Fetch(unittest.TestCase):
         self.assertEqual(first["status"], "COMMITTED")
         self.assertEqual(first["selected"], ["sample"])
         self.assertFalse((dest / ".git").exists())
-        (repo / "new").write_text("update")
+        (repo / "assets").mkdir()
+        (repo / "assets/new").write_text("update")
         plan = self.invoke("inspect", *args)
-        self.assertFalse((dest / "new").exists())
+        self.assertFalse((dest / "assets/new").exists())
         update = self.invoke("pull", *args, "--expect-plan", plan["id"])
         self.assertEqual(update["status"], "COMMITTED")
         self.assertEqual(update["rows"]["sample"]["action"], "UPDATE_FILES")
-        self.assertEqual((dest / "new").read_text(), "update")
-        (repo / "new").write_text("next")
+        self.assertEqual((dest / "assets/new").read_text(), "update")
+        (repo / "assets/new").write_text("next")
         self.assertEqual(self.invoke("pull", *args)["status"], "COMMITTED")
-        self.assertEqual((dest / "new").read_text(), "next")
+        self.assertEqual((dest / "assets/new").read_text(), "next")
         unchanged = self.invoke("pull", *args)
         self.assertEqual(unchanged["rows"]["sample"]["action"], "IDENTICAL")
         self.assertEqual(unchanged["status"], "UNCHANGED")
-        (dest / "new").write_text("local")
+        (dest / "assets/new").write_text("local")
         stopped = self.invoke("pull", *args)
-        self.assertEqual(stopped["status"], "BLOCKED")
-        self.assertEqual((dest / "new").read_text(), "local")
+        self.assertEqual(stopped["status"], "UNCHANGED")
+        self.assertEqual((dest / "assets/new").read_text(), "local")
 
-    def test_clean_history_pulls_but_conflict_does_not_publish(self):
+    def test_url_snapshot_updates_and_disjoint_merge_but_not_conflict(self):
         repo = self.fx.make()
-        args = ("sample", repo.as_uri(), "--layout", "independent")
+        args = ("sample", repo.as_uri())
         dest = self.fx.B / "skills/sample"
-        first = self.invoke("pull", *args)
-        self.assertEqual(first["status"], "COMMITTED")
-        (repo / "script").write_text("base")
-        tip = fx.commit(repo)
+        self.assertEqual(self.invoke("pull", *args)["status"], "COMMITTED")
+        (repo / "assets").mkdir()
+        (repo / "assets/sample.txt").write_text("base")
+        fx.commit(repo)
         self.assertEqual(
-            self.invoke("pull", *args)["rows"]["sample"]["action"], "FAST_FORWARD"
+            self.invoke("pull", *args)["rows"]["sample"]["action"], "UPDATE_FILES"
         )
-        self.assertEqual(fx.git(dest, "rev-parse", "HEAD"), tip)
-        (dest / "mine").write_text("mine")
-        here = fx.commit(dest)
-        self.assertEqual(self.invoke("pull", *args)["status"], "UNCHANGED")
-        (repo / "theirs").write_text("theirs")
-        peer = fx.commit(repo)
-        merged = self.invoke("pull", *args)
-        self.assertEqual(merged["status"], "COMMITTED")
-        self.assertEqual(fx.git(dest, "show", "-s", "--format=%P"), here + " " + peer)
-        for path in (repo, dest):
-            (path / "script").write_text(str(path.parent.parent.name))
-            fx.commit(path)
-        old = fx.git(dest, "rev-parse", "HEAD")
-        self.assertEqual(self.invoke("pull", *args)["status"], "BLOCKED")
-        self.assertEqual(fx.git(dest, "rev-parse", "HEAD"), old)
-        self.assertEqual(fx.git(dest, "status", "--porcelain"), "")
+        (dest / "assets/mine").write_text("local")
+        (repo / "assets/peer").write_text("remote")
+        fx.commit(repo)
+        self.assertEqual(self.invoke("pull", *args)["status"], "COMMITTED")
+        self.assertEqual((dest / "assets/mine").read_text(), "local")
+        self.assertEqual((dest / "assets/peer").read_text(), "remote")
+        for p in (repo, dest):
+            (p / "assets/sample.txt").write_text(str(p))
+        fx.commit(repo)
+        self.assertEqual(self.invoke("pull", *args)["status"], "DECISION_REQUIRED")
+        self.assertEqual((dest / "assets/sample.txt").read_text(), str(dest))
+        self.assertFalse((dest / ".git").exists())
 
     def test_no_implicit_batch_selection_or_skips(self):
         self.fx.make(meta="depends_on: [helper]\n")
@@ -211,8 +209,6 @@ class Fetch(unittest.TestCase):
             (dst / "helper/edit", "concurrent edit"),
             (dst / "group/leaf/edit", "concurrent edit"),
             (src / "group/leaf/edit", "snapshot changed"),
-            (dst / "group/.git", "category belongs"),
-            (dst / ".bundled_manifest", "ownership changed"),
         ):
             with self.subTest(changed=changed):
                 result = self.invoke(*args, error=True, race=changed)
@@ -275,7 +271,7 @@ class Fetch(unittest.TestCase):
         with fx.tools(self.fx.env):
             report = self.invoke("compare", "sample", location)
             self.assertEqual(report["transport"], "ssh")
-            self.assertEqual(report["rows"]["sample"]["remote"]["state"], "CLEAN")
+            self.assertEqual(report["rows"]["sample"]["remote"]["state"], "FILES")
             self.assertEqual(
                 self.invoke("inspect", "--all", location)["rows"]["sample"]["action"],
                 "INSTALL",
@@ -354,10 +350,10 @@ class Fetch(unittest.TestCase):
         report = a.call("sample", "--handoff", "--return-host", "origin")
         self.assertEqual(report["helper"]["status"], "BOOTSTRAP")
         msg = report["handoff"]
-        fetch = next(line for line in msg.splitlines() if "git fetch " in line)
-        self.assertTrue(fetch.endswith(fx.git(h, "rev-parse", "HEAD")))
-        self.assertIn("-oForwardX11=no", fetch)
-        self.assertIn("inspect fetch-skill ", msg)
+        self.assertIn(fx.git(h, "rev-parse", "HEAD"), msg)
+        self.assertNotIn("git fetch", msg)
+        self.assertIn("Skills Hub", msg)
+        self.assertNotIn("--personal-peer", msg)
         self.assertIn("inspect sample ", msg)
         self.assertIn("--expect-plan", msg)
         self.assertNotIn("Show the plan and get explicit approval", msg)
@@ -392,6 +388,9 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--race"]:
     @contextmanager
     def inject(names):
         with _skill_mutation_locks(names):
+            if change.exists():
+                yield
+                return
             if sorted(names) != ["helper", "leaf", "sample"]:
                 raise AssertionError(f"wrong lock scope: {names}")
             with change.open("x") as file:

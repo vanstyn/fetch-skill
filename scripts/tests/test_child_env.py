@@ -75,7 +75,11 @@ class ChildEnvironment(unittest.TestCase):
 
     def test_discovery_and_runtime_have_different_allowlists(self):
         (self.home / "hermes_bootstrap.py").touch()
-        self.env.update(HERMES_MANAGED_DIR="policy", HERMES_PLATFORM="console")
+        self.env.update(
+            HERMES_MANAGED_DIR="policy",
+            HERMES_PLATFORM="console",
+            HERMES_SESSION_ID="fixture-id",
+        )
         self.tool(
             "hermes",
             r"""
@@ -96,6 +100,7 @@ esac
 if [ "$6" != --test ]; then
     [ "$GIT_CONFIG_GLOBAL" = "$HOME/fixture.config" ]
     [ "$GIT_CONFIG_NOSYSTEM" = 1 ] && [ "$XDG_CONFIG_HOME" = "$HOME/config" ]
+    [ "$HERMES_SESSION_ID" = fixture-id ] || exit 48
     [ "$HERMES_MANAGED_DIR" = policy ] && [ "$HERMES_PLATFORM" = console ]
 fi
 if [ "$6" = inspect ]; then [ "$PULL_SKILL_AGENT_NAME" = 'Fixture Agent' ]; fi

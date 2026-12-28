@@ -47,3 +47,13 @@ Return: Compare the chosen result rather than combining again. Check local calle
 macOS: partial - On 27.2.1 arm64 (Python 3.14.9, Git 2.54.0), the 0.0.10 development build passed disposable consolidation and identity tests, including a return pull. The revision above is the 0.0.9 baseline. No live migration or mixed-version installation was tested.
 Linux: untested - no Linux runner used; verify Git identity, filesystem and runtime on the receiver.
 Windows: unsupported - the local helper requires POSIX locking and filesystem semantics.
+
+## native-transfers | platform | fetch-skill | fc9336c8b3f02e3e3639279d1c84d7a43747737f
+Original: The prior helper used repository state and installed directory replacement during normal pulls.
+Owner input: Share the changes Hermes itself can make. Use the real receiver API, ignore identical files quietly and do not introduce a force option.
+Decision: Compare working files, apply only the supported delta through one native skill_manage call and recheck the resulting installation. Receiver policy owns version tracking.
+Differences: Ordinary folder pulls include pending work, not Git history. Report unsupported changes and stop for required omissions, security checks, unresolved choices and oversized batches. A previous file transfer record, not Git ancestry, provides the merge base.
+Return: Verify the other receiver has the native workflow before pulling the tested result. The peer supplies files read-only. No private baseline or approval travels with them.
+macOS: partial - Hermes v1.1.1 exercised in disposable local profiles; no live peer or service test.
+Linux: untested - verify native dispatcher, interpreter and filesystem behavior on a separate runner.
+Windows: unsupported - the directory reader uses POSIX file descriptor operations.

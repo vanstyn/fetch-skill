@@ -81,6 +81,90 @@ class Notices(unittest.TestCase):
         self.peer.opt.all = True
         self.assertEqual(sources.successors(self.peer), {"old": ["other"]})
 
+    def test_bulk_ssh_uses_only_exchange_tips_and_valid_plain_identifiers(self):
+        self.write("shared")
+        fixtures.commit(self.d)
+        self.write("uncommitted")
+        plain = self.fx.make("plain", git_repo=False)
+        self.peer.items["plain"] = "plain"
+        refs = plain / "references"
+        (refs / "supersedes").mkdir(parents=True)
+        record = {
+            "schema": 1,
+            "prototype": "former",
+            "replacement": "plain",
+            "note": "withheld",
+        }
+        (refs / "origin.json").write_text(json.dumps(record))
+        (refs / "supersedes/other.json").write_text(
+            json.dumps(dict(record, prototype="mismatch"))
+        )
+        (refs / "notes").write_text("unrelated")
+        (plain / ".envrc").write_text("unrelated")
+        ssh = self.fx.base / "ssh"
+        ssh.write_text(
+            '#!/bin/sh\nfor last do :; done\n/bin/sh -c "$last" | tee -a "$HOME/wire"\n'
+        )
+        ssh.chmod(0o700)
+        self.peer.ssh = [str(ssh), "fixture"]
+        wire = self.fx.base / "wire"
+        for state in ("dirty", "managed"):
+            if state == "managed":
+                fixtures.git(self.d, "branch", "pull-skill/shared")
+                fixtures.git(self.d, "checkout", "-qb", "pull-skill/local")
+                self.write("local-only")
+                fixtures.commit(self.d)
+            for bulk in False, True:
+                with self.subTest(state=state, bulk=bulk):
+                    wire.write_bytes(b"")
+                    self.peer.opt.all = bulk
+                    hints = {"shared": ["current"]}
+                    if bulk:
+                        hints["former"] = ["plain"]
+                    self.assertEqual(sources.successors(self.peer), hints)
+                    response = wire.read_bytes()
+                    self.assertEqual(b"former" in response, bulk)
+                    for text in (
+                        b"uncommitted",
+                        b"local-only",
+                        b"withheld",
+                        b"mismatch",
+                        b"unrelated",
+                    ):
+                        self.assertFalse(
+                            text in response, "sent private or unvalidated data"
+                        )
+
+    def test_plain_history_does_not_open_notices_inside_a_worktree(self):
+        from unittest.mock import patch
+
+        import file_peer
+
+        plain = self.fx.make("plain", git_repo=False)
+        self.peer.items = {"plain": "plain"}
+        self.peer.opt.all = True
+        refs = plain / "references"
+        folder = refs / "supersedes"
+        folder.mkdir(parents=True)
+        (folder / "old.json").write_text(
+            json.dumps({"schema": 1, "prototype": "old", "replacement": "plain"})
+        )
+        for boundary in plain, refs, folder:
+            with self.subTest(boundary=boundary.name):
+                marker = boundary / ".git"
+                # A linked worktree may have a file, not a .git directory.
+                marker.write_text("gitdir: private")
+                try:
+                    with patch.object(
+                        file_peer, "_read", wraps=file_peer._read
+                    ) as read:
+                        self.assertEqual(sources.successors(self.peer), {})
+                    self.assertNotIn(
+                        "old.json", [call.args[1] for call in read.call_args_list]
+                    )
+                finally:
+                    marker.unlink()
+
     def test_all_skips_enclosed_notices_before_sending(self):
         self.write("shared")
         fixtures.commit(self.d)

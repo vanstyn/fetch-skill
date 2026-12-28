@@ -77,7 +77,7 @@ def check_requirements(files, row, inherited=()):
         row["required_files"] = sorted(x for x in required if _eligible(x))
         check(
             required <= files.keys(),
-            "required supplemental files missing; review privately before --extra",
+            "required supplemental files missing; review privately at the source",
         )
     return required
 

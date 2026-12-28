@@ -97,7 +97,7 @@ def inspect_side(source, p, work, blockers, label):
         side.update(
             state="ENCLOSED", scope="library snapshot", enclosing=source.enclosed[n]
         )
-    else:
+    elif not source.bundle:
         side["scope"] = "standalone Git" if side.get("tip") else "snapshot"
     if side["state"] == "DIRTY":
         blockers.append(label + ": pending edits excluded")
@@ -392,6 +392,8 @@ def provenance(side):
         origin["library_revision"] = side["enclosing"]["revision"]
     elif side.get("source_revision"):
         origin["library_revision"] = side["source_revision"]
+    if side.get("source_revision"):
+        origin.update(ref=side["ref"], subdir=side["subdir"])
     return origin
 
 
@@ -414,7 +416,20 @@ def assemble(opt, report, row, here, peer, left, right, p, work, root):
     choices = answers(opt.decisions, report["comparison"])
     name = choices["result"]
     history = choices["history"]
-    dest = target(root, here, name, opt.name)
+    if p is None:
+        import hermes_api
+
+        check(
+            history == "fresh",
+            "File drafts record input fingerprints, not Git parents. Choose fresh.",
+        )
+        dest = hermes_api.resolve(name)
+        check(
+            name == opt.name or (name not in here.items and not dest.exists()),
+            "result collides with an existing skill",
+        )
+    else:
+        dest = target(root, here, name, opt.name)
     parents = []
     if history != "fresh":
         check(
@@ -428,7 +443,7 @@ def assemble(opt, report, row, here, peer, left, right, p, work, root):
         )
         parents.append(right[0]["tip"])
     check(
-        name != opt.name or parents,
+        p is None or name != opt.name or parents,
         "keep local ancestry for an existing checkout; otherwise choose a new name",
     )
     origins = [provenance(side) for side in (left[0], right[0])]
@@ -464,7 +479,7 @@ def assemble(opt, report, row, here, peer, left, right, p, work, root):
         and base.parent == work.parent
         and base.name.startswith("combine-")
         and draft == base / "draft" / name
-        and not layout.managed(draft),
+        and (p is None or not layout.managed(draft)),
         "use the original private draft directory",
     )
     receipt = base / "decision-id"
@@ -516,6 +531,18 @@ def assemble(opt, report, row, here, peer, left, right, p, work, root):
     policy.assess(files, name, work, audit)
     for source in here, peer:
         source.recheck(source.opt.name)
+    if p is None:
+        out = Path(tempfile.mkdtemp(prefix="proposal-", dir=work.parent)) / name
+        out.mkdir(mode=0o700)
+        e.materialize(out, files)
+        return {
+            "next": "INSPECT_CANDIDATE",
+            "candidate": str(out),
+            "snapshot": e.fingerprint(files),
+            "scan": audit["scan"],
+            "links": audit["links"],
+            "installed": False,
+        }
     # Only reviewed bytes populate the index. Never run incoming hooks or
     # automatic conflict resolutions. This private result still requires inspect.
     e.materialize(p, files)

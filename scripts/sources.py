@@ -6,7 +6,6 @@ import re
 import selectors
 import shlex
 import subprocess
-import tarfile
 import time
 import urllib.parse
 from pathlib import Path
@@ -14,7 +13,7 @@ from pathlib import Path
 import child_env
 import engine as e
 import yaml
-from engine import Stop, check, command, digest, fetch, fingerprint, inventory
+from engine import Stop, check, command, digest, fetch, fingerprint
 
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 SHARED = "refs/heads/pull-skill/shared"
@@ -209,10 +208,13 @@ if [ "${3:-}" = exact ]; then
     [ "$PWD" = "${base%/}" ] || exit 23
     [ "$2" != home ] || [ ! -L skills ] || exit 23
 fi
-if [ -f SKILL.md ]; then
+if [ "$2" = path ] && [ -f SKILL.md ]; then
     printf '%s\0%s\0%s\0' single "$(dirname "$PWD")" "${PWD##*/}"; exit
 fi
-if [ "$2" = home ]; then cd -P skills; fi
+if [ "$2" = home ]; then
+    [ ! -L skills ] || exit 23
+    cd -P skills
+fi
 printf '%s\0%s\0' library "$PWD"
 for f in */SKILL.md */*/SKILL.md; do
     [ -f "$f" ] || continue
@@ -224,33 +226,19 @@ done
 """
 
 
+def inventory(path):
+    # Plain history snapshots and their rechecks use file-mode rules locally too.
+    import file_peer
+
+    return file_peer.inventory(path, require_skill=True, plain_only=True)
+
+
 def snapshot_ssh(peer, path):
-    data = shell(
-        'set -eu; cd -P "$1"; COPYFILE_DISABLE=1 tar -cf - .', path, ssh=peer.ssh
-    )
-    check(len(data) < 2 * e.MAX_SIZE, "large SSH archive; inspect manually")
-    result = {}
-    size = 0
-    try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
-            for f in tar:
-                if f.name in (".", "./") and f.isdir():
-                    continue
-                name = e.safe_path(f.name.removeprefix("./"))
-                if f.isdir() or any(x in e.CACHE for x in name.split("/")):
-                    continue
-                size += f.size
-                check(
-                    f.isfile()
-                    and not f.issparse()
-                    and name not in result
-                    and size <= e.MAX_SIZE,
-                    "special link, duplicate, sparse file or oversized directory",
-                )
-                result[name] = (bool(f.mode & 0o111), tar.extractfile(f).read())
-    except tarfile.TarError as exc:
-        raise Stop("incomplete archive") from exc
-    return e.validate(result)
+    # Plain folders have no Git history. Use the same pre-transmission
+    # screening here as in file mode; never archive an unchecked worktree.
+    import file_peer
+
+    return file_peer.read_ssh(peer.ssh, path, plain_only=True)
 
 
 def parsed_header(files):
@@ -352,12 +340,23 @@ class Peer:
                 len(found) >= 3
                 and found[-1] == ""
                 and found[0] in ("single", "library")
+                and not (opt.host and found[0] == "single")
                 and Path(found[1]).is_absolute()
                 and found[1].isprintable(),
                 "invalid SSH catalog",
             )
             self.root = Path(found[1])
             self.single = found[0] == "single"
+            if opt.host:
+                expected = Path(base) / "skills"
+                check(
+                    self.root == expected
+                    if expected.is_absolute()
+                    else expected.parts[0] == "~"
+                    and self.root.parts[-len(expected.parts[1:]) :]
+                    == expected.parts[1:],
+                    "redirected SSH catalog",
+                )
             if self.single:
                 check(len(found) == 4 and "/" not in found[2], "invalid SSH skill")
             for entry in found[2:-1]:
@@ -638,15 +637,9 @@ for d do
     if [ -e "$ancestor/.git" ] || [ -L "$ancestor/.git" ]; then continue 2; fi
     ancestor=${ancestor%/*}
   done
-  [ ! -L "$d/references" ] && [ ! -L "$d/references/supersedes" ] || continue
-  for f in "$d/references/origin.json" "$d"/references/supersedes/*.json; do
-    [ -f "$f" ] && [ ! -L "$f" ] || continue
-    path=${f#"$d/"}
-    notice_path "$path" || continue
-    [ "$(find "$f" -prune -type f -links 1 -size -16384c -print)" = "$f" ] || continue
-    len=$(wc -c < "$f")
-    printf '%s %s %d\n' "${d##*/}" "$path" "$len"; cat "$f"
-  done
+  # Report only the catalog entry. The file reader screens plain notices
+  # on the sender and returns identifiers, never raw working files.
+  printf 'plain:%s\n' "$d"
 done
 """
 
@@ -663,10 +656,18 @@ def _peer_notices(peer):
         path for name, path in peer.items.items() if not pinned or name != peer.opt.name
     ]
     for i in range(0, len(paths), 128):
-        raw = io.BytesIO(
-            shell(NOTICES, peer.root, scope, *paths[i : i + 128], ssh=peer.ssh)
-        )
+        batch = paths[i : i + 128]
+        raw = io.BytesIO(shell(NOTICES, peer.root, scope, *batch, ssh=peer.ssh))
+        plain = []
         while header := raw.readline():
+            if candidate := re.fullmatch(rb"plain:([a-z0-9_/-]+)\n", header):
+                path = candidate[1].decode()
+                check(
+                    scope == "library" and path in batch and path not in plain,
+                    "invalid plain notice scope",
+                )
+                plain.append(path)
+                continue
             m = re.fullmatch(
                 rb"([a-z0-9_-]+) references/(?:origin|supersedes/([a-z0-9_-]+))\.json ([0-9]{1,5})\n",
                 header,
@@ -674,7 +675,13 @@ def _peer_notices(peer):
             check(m and int(m[3]) < 16384, "invalid notice metadata")
             data = raw.read(int(m[3]))
             check(len(data) == int(m[3]), "incomplete notice")
-            yield m[1].decode(), m[2].decode() if m[2] else None, data
+            yield from _committed_notice(
+                peer, m[1].decode(), m[2].decode() if m[2] else None, data
+            )
+        if plain:
+            import file_peer
+
+            yield from file_peer.notice_pairs(peer, plain, plain_only=True)
 
 
 def _git_notices(peer):
@@ -684,12 +691,35 @@ def _git_notices(peer):
                 rf"references/(?:origin|supersedes/({NAME.pattern}))\.json", path
             )
             if match:
-                yield name, match[1], e.git(peer.repo, "cat-file", "blob", obj).stdout
+                yield from _committed_notice(
+                    peer,
+                    name,
+                    match[1],
+                    e.git(peer.repo, "cat-file", "blob", obj).stdout,
+                )
+
+
+def _committed_notice(peer, n, expected, data):
+    import json
+
+    try:
+        notice = json.loads(data)
+    except (ValueError, RecursionError):
+        return
+    if not isinstance(notice, dict) or notice.get("schema") != 1 or n not in peer.items:
+        return
+    old = notice.get("prototype")
+    if (
+        isinstance(old, str)
+        and NAME.fullmatch(old)
+        and (expected is None or old == expected)
+        and notice.get("replacement") == n
+        and old != n
+    ):
+        yield old, n
 
 
 def successors(peer):
-    import json
-
     if peer.single:
         return {}
     if peer.bundle:
@@ -697,24 +727,6 @@ def successors(peer):
     else:
         records = _peer_notices(peer)
     out = {}
-    for n, expected, v in records:
-        try:
-            notice = json.loads(v)
-        except (ValueError, RecursionError):
-            continue
-        if (
-            not isinstance(notice, dict)
-            or notice.get("schema") != 1
-            or n not in peer.items
-        ):
-            continue
-        old = notice.get("prototype")
-        if (
-            isinstance(old, str)
-            and NAME.fullmatch(old)
-            and (expected is None or old == expected)
-            and notice.get("replacement") == n
-            and old != n
-        ):
-            out.setdefault(old, set()).add(n)
+    for old, n in records:
+        out.setdefault(old, set()).add(n)
     return {k: sorted(v) for k, v in out.items()}

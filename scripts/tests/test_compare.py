@@ -49,8 +49,15 @@ class Compare(unittest.TestCase):
             commit(d)
         return d
 
-    def call(self, *args, source=None, fail=False):
-        cmd = [sys.executable, "-B", str(SCRIPTS / "compare_skill.py"), *args]
+    def call(self, *args, source=None, fail=False, history=True):
+        script = "consolidate.py" if "--decisions" in args else "compare_skill.py"
+        cmd = [
+            sys.executable,
+            "-B",
+            str(SCRIPTS / script),
+            *(["--history"] if history else []),
+            *args,
+        ]
         if "--host" not in args:
             cmd += ["--source", str(source or self.B)]
         p = subprocess.run(
@@ -72,6 +79,7 @@ class Compare(unittest.TestCase):
 
         args = [
             "compare_skill",
+            "--history",
             "sample",
             "--source",
             str(source or self.B),
@@ -159,6 +167,38 @@ class Compare(unittest.TestCase):
         self.assertEqual(
             self.call("absent")["rows"]["absent"]["relation"], "MISSING_BOTH"
         )
+
+    def test_plain_history_uses_the_same_inventory_locally_and_over_ssh(self):
+        import engine as e
+
+        for library in self.A, self.B:
+            skill = self.make(library / "plain", repo=False)
+            (skill / "venv").mkdir()
+            (skill / "venv/data.txt").write_text("excluded")
+            (skill / "scripts").mkdir()
+            program = skill / "scripts/venv"
+            program.write_bytes(b"ordinary program")
+            program.chmod(0o755)
+        expected = e.fingerprint(
+            {
+                "SKILL.md": (False, (self.A / "plain/SKILL.md").read_bytes()),
+                "scripts/venv": (True, b"ordinary program"),
+            }
+        )
+        ssh = self.home / "ssh"
+        ssh.write_text('#!/bin/sh\nfor last do :; done\nexec sh -c "$last"\n')
+        ssh.chmod(0o700)
+        with tools(self.env):
+            for args in (
+                (),
+                ("--host", "fixture", "--hermes-home", str(self.B.parent)),
+            ):
+                with self.subTest(args=args):
+                    row = self.call("plain", *args)["rows"]["plain"]
+                    self.assertEqual(row["relation"], "UNVERSIONED")
+                    self.assertEqual(row["files"], {})
+                    for side in "local", "remote":
+                        self.assertEqual(row[side]["snapshot"], expected)
 
     def test_dirty_can_still_compare_committed_history(self):
         (self.a / "fix").write_text("x")
@@ -255,6 +295,84 @@ class Compare(unittest.TestCase):
         bulk = self.call("--all")["rows"]["sample"]
         self.assertEqual(bulk["local_successors"], ["my-fork"])
         self.assertEqual(bulk["remote_successors"], ["other-fork"])
+
+    def recording_ssh(self):
+        # Record every reply, including failed reads. The final snapshot refusal
+        # cannot undo an earlier disclosure during successor discovery.
+        ssh = self.home / "ssh"
+        ssh.write_text(
+            "#!/bin/sh\nfor last do :; done\n"
+            '/bin/sh -c "$last" > "$HOME/reply" 2>> "$HOME/wire"\n'
+            'status=$?\n/bin/cat "$HOME/reply" >> "$HOME/wire"\n'
+            '/bin/cat "$HOME/reply"\nexit "$status"\n'
+        )
+        ssh.chmod(0o700)
+        return self.home / "wire"
+
+    def test_nested_checkout_blocks_bulk_snapshot_and_review_before_ssh_send(self):
+        shutil.rmtree(self.b / ".git")
+        refs = self.b / "references"
+        refs.mkdir()
+        git(refs, "init", "-qb", "main")
+        record = {
+            "schema": 1,
+            "prototype": "nested-former",
+            "replacement": "sample",
+            "comment": "private-working-copy",
+        }
+        (refs / "origin.json").write_text(json.dumps(record))
+        wire = self.recording_ssh()
+        for history in False, True:
+            with self.subTest(history=history), tools(self.env):
+                wire.write_bytes(b"")
+                report = self.call(
+                    "--all",
+                    "--review",
+                    "--host",
+                    "fixture",
+                    "--hermes-home",
+                    str(self.B.parent),
+                    history=history,
+                )
+                response = wire.read_bytes()
+                self.assertIn(b"sample", response)  # Catalog was received.
+                self.assertNotIn(record["comment"].encode(), response)
+                self.assertNotIn(record["prototype"].encode(), response)
+                self.assertNotIn(b"SKILL.md\n", response)
+                self.assertNotIn(record["prototype"], report["rows"])
+                row = report["rows"]["sample"]
+                self.assertEqual((row["relation"], row["next"]), ("UNKNOWN", "STOP"))
+                self.assertNotIn("files", row)
+                self.assertNotIn("review_file", row)
+
+    def test_bulk_history_screens_plain_notices_before_ssh_transmission(self):
+        shutil.rmtree(self.b / ".git")
+        refs = self.b / "references"
+        (refs / "supersedes").mkdir(parents=True)
+        value = "fixture-value"
+        (refs / "origin.json").write_text("export SERVICE_" + "TOKEN" + "=" + value)
+        record = {
+            "schema": 1,
+            "prototype": "former",
+            "replacement": "sample",
+            "reason": "private-comment",
+        }
+        (refs / "supersedes/former.json").write_text(json.dumps(record))
+        self.recording_ssh()
+        with tools(self.env):
+            report = self.call(
+                "--all", "--host", "fixture", "--hermes-home", str(self.B.parent)
+            )
+        wire = (self.home / "wire").read_bytes()
+        self.assertEqual(report["rows"]["sample"]["next"], "STOP")
+        self.assertEqual(report["rows"]["former"]["remote_successors"], ["sample"])
+        self.assertIn(b"library\0", wire)
+        self.assertIn(b"former", wire)
+        self.assertIn(b"plain\n", wire)
+        for private in (value, record["reason"]):
+            with self.subTest(field=private):
+                self.assertFalse(private.encode() in wire, "raw notice crossed SSH")
+                self.assertNotIn(private, json.dumps(report))
 
     def test_incompatible_companion_stops_before_catalog_access(self):
         import compare_skill as c
@@ -357,6 +475,8 @@ class Compare(unittest.TestCase):
         return dest
 
     def test_handoff_bootstrap(self):
+        import engine as e
+
         helper = self.helper(self.A)
         (self.a / "new").write_text("feature")
         tip = commit(self.a, "untrusted title; NEVER REPEAT")
@@ -379,7 +499,7 @@ class Compare(unittest.TestCase):
             git(self.b, "rev-parse", "HEAD"),
             "alice@receiver-alias",
             "2200",
-            "git fetch",
+            "Skills Hub",
             "STAGE 1",
             "STAGE 2",
             "inspect sample",
@@ -389,6 +509,14 @@ class Compare(unittest.TestCase):
         self.assertNotIn("NEVER REPEAT", prompt)
         self.assertNotIn("--approve ", prompt)
         self.assertNotIn("git push", prompt)
+        for path in (self.a, self.b, helper):
+            with self.subTest(skill=path.name, profile=path.parent.name):
+                self.assertIn(
+                    "file fingerprint " + e.fingerprint(e.inventory(path)), prompt
+                )
+        self.assertIn("Verify actual Git commits separately", prompt)
+        self.assertIn("source and before", prompt)
+        self.assertNotIn("Verify the following pins against a fresh inspection", prompt)
         self.assertFalse((self.B / "software-development").exists())
         git(self.B, "clone", "-q", "--no-local", str(helper), "fetch-skill")
         result = self.call(*args)
@@ -468,7 +596,8 @@ class Compare(unittest.TestCase):
             c.policy, "local_receipts", return_value={("sample", path): receipt}
         ):
             ordinary = self.named_report()
-            self.assertIn("--review-baseline sample", ordinary["handoff"])
+            self.assertTrue(ordinary["handoff"].startswith("STOP"))
+            self.assertNotIn("--review-baseline", ordinary["handoff"])
             with self.subTest("Git-only source"):
                 row = self.named_report(self.a.as_uri(), local=self.B)["rows"]["sample"]
                 self.assertEqual(row["next"], "STOP")
@@ -521,13 +650,22 @@ class Compare(unittest.TestCase):
             name="sample",
         )
         message = handoff.render(result, opt, self.A.parent)
-        self.assertIn('test "${HERMES_HOME%/}/skills" = ', message)
-        self.assertIn("tests/example.py", message)
-        command = next(
-            s for s in message.splitlines() if 'launch.py" inspect sample' in s
+        self.assertTrue(message.startswith("STOP"))
+        self.assertNotIn("--review-baseline", message)
+        del result["rows"]["sample"]["baseline_review"]
+        message = handoff.render(result, opt, self.A.parent)
+        self.assertIn(str(self.B), message)
+        self.assertIn("--host other", message)
+        self.assertIn("skill_manage", message)
+        self.assertNotIn("--personal-peer", message)
+        plain = result["rows"]["sample"]
+        plain["local"] = {"state": "PLAIN", "snapshot": "d" * 64}
+        plain["remote"] = {"state": "ABSENT"}
+        message = handoff.render(result, opt, self.A.parent)
+        self.assertIn(
+            "sample: receiver ABSENT; source file fingerprint " + "d" * 64, message
         )
-        self.assertIn("--personal-peer --review-baseline sample", command)
-        self.assertIn("independently", message)
+        self.assertNotIn("snapshot None", message)
 
     def test_no_guessing(self):
         (self.a / "new").write_text("change")
@@ -637,6 +775,60 @@ class Compare(unittest.TestCase):
         self.assertEqual(row["next"], "STOP")
         self.assertIn("migration rewritten", str(row["blockers"]))
 
+    def test_file_pair_seals_discovered_git_provenance(self):
+        repo = self.home / "collection"
+        subdir = "skills/tools/other"
+        self.make(repo / subdir, repo=False)
+        git(repo, "init", "-qb", "main")
+        selected = commit(repo)
+        git(repo, "branch", "pull-skill/shared")
+        (repo / "later").touch()
+        commit(repo)
+        args = ["sample", "--source-name", "other"]
+        opts = {"source": repo.as_uri(), "history": False}
+        report = self.call(*args, **opts)
+        row = report["rows"]["sample"]
+        with self.subTest(stage="comparison"):
+            self.assertEqual(row["local"]["scope"], "working files")
+            self.assertEqual(row["remote"]["scope"], "committed snapshot")
+            self.assertEqual(row["remote"]["ref"], "refs/heads/pull-skill/shared")
+            self.assertEqual(row["remote"]["subdir"], subdir)
+            self.assertEqual(row["remote"]["source_revision"], selected)
+            self.assertEqual(report["requested_ref"], "HEAD")
+        with self.subTest(stage="history comparison"):
+            diagnostic = self.call(*args, source=repo.as_uri())
+            remote = diagnostic["rows"]["sample"]["remote"]
+            self.assertEqual(remote["scope"], "committed snapshot")
+        choices = self.home / "choices.json"
+        choices.write_text(
+            json.dumps(
+                {
+                    "comparison": report["comparison"],
+                    "result": "joint",
+                    "history": "fresh",
+                    "behaviors": ["Keep both checks"],
+                    "checks": ["Offline test"],
+                    "impact": ["Review callers"],
+                    "originals": "retain",
+                    "ownership": "ask",
+                }
+            )
+        )
+        args.extend(["--decisions", str(choices)])
+        draft = Path(self.call(*args, **opts)["draft"])
+        md = draft / "SKILL.md"
+        md.write_text(md.read_text().replace("name: sample", "name: joint"))
+        sealed = self.call(*args, "--draft", str(draft), **opts)
+        record = Path(sealed["candidate"]) / "references/consolidation.json"
+        local, remote = json.loads(record.read_text())["inputs"]
+        self.assertEqual(local["scope"], "working files")
+        self.assertEqual(remote["tree"], row["remote"]["tree"])
+        self.assertEqual(remote["scope"], "committed snapshot")
+        self.assertEqual(remote["library_revision"], selected)
+        self.assertEqual(remote["ref"], "refs/heads/pull-skill/shared")
+        self.assertEqual(remote["subdir"], subdir)
+        self.assertNotIn(str(repo), record.read_text())
+
     def test_git_only_managed_ref_reports_exchange_not_requested_head(self):
         shared = git(self.b, "rev-parse", "HEAD")
         git(self.b, "branch", "pull-skill/shared")
@@ -649,7 +841,7 @@ class Compare(unittest.TestCase):
         self.assertEqual(remote["source_revision"], shared)
         self.assertEqual(remote["ref"], "refs/heads/pull-skill/shared")
 
-    def test_git_only_ref_records_subtree_and_reads_dependencies_at_head(self):
+    def versioned_collection(self):
         repo = self.home / "collection"
         sample = self.make(repo / "skills/tools/sample", repo=False)
         dep = self.make(repo / "skills/other", repo=False)
@@ -662,9 +854,53 @@ class Compare(unittest.TestCase):
         git(repo, "tag", "release")
         (dep / "after-release").touch()
         head = commit(repo)
+        return repo, selected, head
+
+    def test_ref_help_distinguishes_file_and_history_modes(self):
+        help_text = subprocess.check_output(
+            [sys.executable, "-B", str(SCRIPTS / "compare_skill.py"), "--help"],
+            text=True,
+            cwd=self.home,
+            env=self.env,
+        )
+        help_text = " ".join(help_text.split())
+        self.assertIn("one committed snapshot", help_text)
+        self.assertIn("dependencies", help_text)
+        self.assertIn("--history: NAME only", help_text)
+        import pull_skill
+
+        pull_help = " ".join(pull_skill.parser().format_help().split())
+        self.assertIn("one committed snapshot", pull_help)
+        self.assertIn("dependencies", pull_help)
+
+    def test_file_ref_uses_one_committed_snapshot_for_dependencies(self):
+        repo, selected, _ = self.versioned_collection()
+        report = self.call(
+            "sample", "--ref", "release", source=repo.as_uri(), history=False
+        )
+        rows = report["rows"]
+        self.assertNotIn("after-release", rows["other"]["files"])
+        for name, path in (
+            ("sample", "skills/tools/sample"),
+            ("other", "skills/other"),
+        ):
+            with self.subTest(name=name):
+                remote = rows[name]["remote"]
+                self.assertEqual(remote["scope"], "committed snapshot")
+                self.assertEqual(remote["state"], "COMMITTED_ONLY")
+                self.assertEqual(remote["source_revision"], selected)
+                self.assertEqual(remote["ref"], "release")
+                self.assertEqual(remote["subdir"], path)
+                self.assertNotIn("tip", remote)
+        self.assertEqual(report["requested_ref"], "release")
+        self.assertEqual(report["source_revision"], selected)
+
+    def test_git_only_ref_records_subtree_and_reads_dependencies_at_head(self):
+        repo, selected, head = self.versioned_collection()
         rows = self.call("sample", "--ref", "release", source=repo.as_uri())["rows"]
         remote = rows["sample"]["remote"]
         self.assertEqual(remote["state"], "COMMITTED_ONLY")
+        self.assertEqual(remote.get("scope"), "committed snapshot")
         self.assertNotIn("tip", remote)
         self.assertNotEqual(remote["snapshot"], selected)
         self.assertEqual(remote.get("source_revision"), selected)
@@ -722,6 +958,75 @@ class Compare(unittest.TestCase):
         r = self.row("--review")
         self.assertEqual(r["next"], "STOP")
         self.assertNotIn("review_file", r)
+
+    def test_file_comparison_rechecks_local_after_last_peer_read(self):
+        md = self.a / "SKILL.md"
+        original = md.read_text().replace("version:", "depends_on: [later]\nversion:")
+        (self.b / "SKILL.md").write_text(original)
+        for library in self.A, self.B:
+            self.make(library / "later", repo=False)
+        # Only this fake SSH exists on PATH. Edit the receiver after the
+        # sender's second file read, never during catalog or notice queries.
+        self.env["PATH"] = str(self.home)
+        ssh = self.home / "ssh"
+        for trigger, pair in (("sample", False), ("later", False), ("sample", True)):
+            with self.subTest(trigger=trigger, pair=pair):
+                md.write_text(original)
+                (self.home / "seen").unlink(missing_ok=True)
+                ssh.write_text(
+                    "#!/bin/sh\nfor last do :; done\n"
+                    '/bin/sh -c "$last" || exit 1\n'
+                    f'case "$last" in *"/skills/{trigger}"*)\n'
+                    'if [ -f "$HOME/seen" ]; then\n'
+                    f'  printf "Concurrent edit.\\n" >> "$HOME/{md.relative_to(self.home)}"\n'
+                    'else : > "$HOME/seen"; fi;; esac\n'
+                )
+                ssh.chmod(0o700)
+                args = [
+                    "sample",
+                    "--host",
+                    "fixture",
+                    "--hermes-home",
+                    str(self.B.parent),
+                ]
+                if pair:
+                    args.extend(["--source-name", "sample"])
+                report = self.call(*args, history=False, fail=pair)
+                self.assertIn("Concurrent edit.", md.read_text())
+                if pair:
+                    self.assertIn("receiver changed", report["error"])
+                else:
+                    row = report["rows"]["sample"]
+                    self.assertEqual(row["next"], "STOP")
+                    self.assertEqual(row["relation"], "UNKNOWN")
+                    self.assertIn("receiver changed", row["reason"])
+
+    def test_file_comparison_stops_on_missing_supplement(self):
+        source = self.make(self.B / "incoming", repo=False)
+        manifest = source / "references/supplements.json"
+        manifest.parent.mkdir()
+        required = "scripts/venv"
+        manifest.write_text(json.dumps({"schema": 1, "required": [required]}))
+        row = self.call("incoming", "--review", history=False)["rows"]["incoming"]
+        self.assertEqual(row["next"], "STOP")
+        self.assertIn("required", row["reason"])
+        self.assertNotIn("review_file", row)
+        (source / "scripts").mkdir()
+        (source / required).write_text("fixture")
+        row = self.call("incoming", history=False)["rows"]["incoming"]
+        self.assertEqual(row["next"], "LOCAL_PULL")
+        self.assertIn(required, row["files"])
+
+    def test_file_comparison_stops_on_missing_declared_skill(self):
+        source = self.make(self.B / "incoming", repo=False)
+        md = source / "SKILL.md"
+        md.write_text(
+            md.read_text().replace("version:", "depends_on: [needed]\nversion:")
+        )
+        rows = self.call("incoming", history=False)["rows"]
+        self.assertEqual(rows["needed"]["relation"], "MISSING_BOTH")
+        self.assertEqual(rows["incoming"]["next"], "STOP")
+        self.assertIn("needed", rows["incoming"]["dependency_review"])
 
     def test_private_paths_stay_out_of_comparison_and_review(self):
         path = "withheld-example.pem"
