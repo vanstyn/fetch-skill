@@ -1,7 +1,7 @@
 ---
 name: fetch-skill
 description: Use to compare, pull or combine Hermes skills via Git/SSH.
-version: 0.0.13
+version: 0.1.0
 author: fetch-skill contributors
 license: MIT
 platforms: [macos, linux]
@@ -17,7 +17,7 @@ metadata:
 
 Use `fetch-skill` for a request like “Use fetch-skill to compare the PDF helper here with the copy on my other Mac” or “Use fetch-skill to pull my PDF helper from laptop.” A pull begins with inspection. “Use fetch-skill to get my changes back to laptop” means compare here and prepare a prompt for the other agent to pull. Name `fetch-skill` in handoffs. The former compare-skill and pull-skill workflows are both here.
 
-**In development.** Only macOS agents have been tested so far. Linux is a target, not a tested platform. The scripts check evidence and prepare candidates. The model's judgment about overlapping behavior is fallible. Explain incompatibilities, offer keeping both, and test the owner's acceptance criteria before recommending a combined skill. A clean merge alone does not establish compatibility.
+**Platform coverage:** Only macOS agents have been tested so far. Linux is a target, not a tested platform. The scripts check evidence and prepare candidates. The model's judgment about overlapping behavior is fallible. Explain incompatibilities, offer keeping both, and test the owner's acceptance criteria before recommending a combined skill. A clean merge alone does not establish compatibility.
 
 **Never push. Only the receiver changes its installation.** No remote edits, commits, activation, credential transfer or profile mirroring. Comparison does not authorize installation or executing fetched code. Clarify an ambiguous machine, profile, direction or skill; never guess a similar name. When only the action is uncertain, compare, don't write. Ask before expanding a named request to an entire library.
 

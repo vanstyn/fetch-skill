@@ -2,11 +2,11 @@
 
 Use `fetch-skill` to pull a skill from another Hermes agent, a folder or a repository into the agent you're using now.
 
-I run several Hermes agents. Usually I just want a skills improved on one machine to be available on another. Sometimes both agents have improved the same skill and I want to keep parts of each version through a meaningful merge. I created and have been using `fetch-skill` to bring my own copies back together, so I'm sharing it.
+I run several Hermes agents. Usually I just want a skill I've improved on one machine to be available on another. Sometimes both agents have improved the same skill and I want to merge the parts I like from each version. I built `fetch-skill` to bring my own copies back together, and now I'm sharing it.
 
-It also honors Hermes APIs by using `skill_manage` rather than by making direct filesystem changes. 
+`fetch-skill` updates installed skills through Hermes' own `skill_manage` API rather than writing files directly. That means the receiving agent's checks and approvals still apply.
 
-**In development (`0.0.13`).** This is new. I've only tested it on macOS agents so far, suggestions/PRs welcome.
+**First public release: `v0.1.0`.** I've only tested it on macOS agents so far. Suggestions and pull requests are welcome.
 
 ## Install
 
@@ -69,9 +69,11 @@ If you run the helper directly, `pull NAME` can now install immediately. Older v
 
 ## Why “fetch” rather than “pull”?
 
-I borrowed the distinction from Git. `git fetch` brings in the other side's changes so you can compare them without changing your current branch. `git pull` goes a step further and tries to integrate them, for example by fast-forwarding or merging. And in both cases, the direction is one-way (there is no "push" by design - to go the other direction you run it on the other side to bring back the revised skill).
+I borrowed the distinction from Git. `git fetch` brings in the other side's changes so you can compare them without changing your current branch. `git pull` goes a step further and tries to integrate them, for example by fast-forwarding or merging.
 
-I called it `fetch-skill` because you can stop at the comparison. Ask it to **compare** and neither installed copy changes. Ask it to **pull** and it applies the update or merges the changes on the agent you're using. Either way, the transfer goes in one direction. It never pushes anything back to the source.
+I called it `fetch-skill` because you can stop at the comparison. Ask it to **compare** and neither installed copy changes. Ask it to **pull** and it applies the update or merges the changes on the agent you're using.
+
+Unlike Git, `fetch-skill` has **no push command**. Each agent controls its own copy. To bring the merged skill back to the other agent, ask that agent to pull it.
 
 ## Get the merged version back to the other agent
 
@@ -103,7 +105,7 @@ Or give it a specific rule for the merge:
 
 If you just want a published skill as its author ships it, the usual Hermes installer is often enough. Here's when I reach for `fetch-skill` instead:
 
-1. **Not for Hub/published released skills.** You can pull directly from another agent's private skills directory. You don't have to publish the skill to a hub or package it for distribution.
+1. **You can share an unpublished skill.** Pull directly from another agent's private skills directory without packaging it for distribution. A published Git repository can also be a source. If the Skills Hub manages the installed copy, use the Hub to update it.
 2. **You can ask for a merge based on what the skills do.** The scripts compare current files and dependencies. You can request a separate history comparison. The model running Hermes reads the instructions, code and tests to work out how each copy behaves. It can suggest how to combine them, then try to implement and test the choices you make. A clean file merge alone can't tell you whether a failed forecast will also suppress your calendar summary.
 
 ### What transfers, and what stays put
