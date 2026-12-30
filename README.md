@@ -6,7 +6,7 @@ I run several Hermes agents. Usually I just want a skill I've improved on one ma
 
 `fetch-skill` updates installed skills through Hermes' own `skill_manage` API rather than writing files directly. That means the receiving agent's checks and approvals still apply.
 
-**First public release: `v0.1.0`.** I've only tested it on macOS agents so far. Suggestions and pull requests are welcome.
+**`v0.2.0` adds named agents on the same machine or over SSH.** I've only tested it on macOS agents so far. Suggestions and pull requests are welcome.
 
 ## Install
 
@@ -66,6 +66,20 @@ You can also give it a local or mounted directory, a GitHub repository or anothe
 > Use `fetch-skill` to pull `daily-brief` from `https://github.com/OWNER/daily-brief.git`.
 
 If you run the helper directly, `pull NAME` can now install immediately. Older versions only showed a plan. Use `inspect NAME` or `pull NAME --dry-run` for a preview.
+
+## Pull from a named agent
+
+If you run several Hermes agents on one machine, you don't need SSH or a folder path. Open a chat with the agent that should **receive** the skill:
+
+> Use `fetch-skill` to pull `daily-brief` from my `coder` agent on this machine.
+
+On another machine, name the agent **and** the SSH host:
+
+> Use `fetch-skill` to compare `daily-brief` here with the `coder` agent on `desktop`. Don't change anything.
+
+`coder` is a Hermes profile ID. `desktop` is the SSH host, not a profile. Say `default` for the base profile. If you're unsure of the ID, ask “Use `fetch-skill` to list the agent IDs on `desktop`.” Listing returns names, not profile contents.
+
+Only the source agent's own skills folder is searched. If both local agents already use the same physical installation, there's nothing to copy. For custom folders, alternate accounts and exact commands, see [source options](references/pull.md#source-forms).
 
 ## Why “fetch” rather than “pull”?
 
@@ -158,7 +172,7 @@ Hermes works on a private draft on this agent. It tries to turn your decisions i
 
 `fetch-skill` transfers the selected skills, not your entire profile. Keep credentials, private data and machine-specific settings out of the files you share.
 
-- **Runtime:** Hermes with Python 3.11 or later and a compatible native skill manager. Tested with Hermes v1.1.1. A working-directory peer needs SSH access and a system Python 3.11+ interpreter, not a running agent. See [runtime checks and setup](references/operations.md#runtime-and-scope).
+- **Runtime:** Hermes with Python 3.11 or later and a compatible native skill manager. Named profiles tested with Hermes v1.1.2. A remote working-directory peer needs SSH access and a system Python 3.11+ interpreter, not a running agent. See [runtime checks and setup](references/operations.md#runtime-and-scope).
 - **Platforms:** Tested on macOS agents only. Linux, including Linux under WSL, is untested. Native Windows lacks the Unix filesystem operations used here.
 - **Do I need Git?** Not for ordinary local or SSH folders. Repository URLs, explicit history diagnostics and the separate library-split rehearsal need Git. A receiver’s own tracking plugin may have additional requirements.
 - **Why did the pull stop?** The report distinguishes a decision, a pending Hermes approval, an omitted file and a failed check. See [results and recovery](references/operations.md#results-and-recovery). Never repeat an uncertain write without inspecting the receiving copy.

@@ -4,6 +4,8 @@ Use this workflow for “compare A with B”, “these perform the same job unde
 
 ## 1. Name the pair, not the answer
 
+`--source-agent` selects the source profile; `--source-name` selects the skill inside it. Keep both unchanged for comparison, draft and sealing.
+
 Confirm which profile receives first, the exact counterpart and the permitted scope (files, history, network). Check the helper on each receiving agent; a file source needs none. On the receiver resolve `S` from the trusted installed skill directory, not the peer. Confirm `compare --help` has `--source-name`. A machine with an old helper must upgrade and verify it **before** adopting the result. If the helper itself has unrelated history, stop for a separate update decision. Never force a bootstrap over local changes.
 
 Example for two differently named skills (replace sample values):

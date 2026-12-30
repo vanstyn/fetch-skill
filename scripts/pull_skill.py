@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_source
 import consolidate
 import continuity
 import engine as e
@@ -139,7 +140,12 @@ def prepare(peer, state, work, n, row, local):
     rel = peer.items[n]
     category = rel.rpartition("/")[0] or None
     d = hermes_api.resolve(n, category)
-    if not peer.ssh and not peer.bundle:
+    shared = peer.shared(n, d)
+    if peer.agent and not shared:
+        agent_source.check_target(
+            state.parent.parent, d, None if peer.ssh else peer.root.parent
+        )
+    if not peer.ssh and not peer.bundle and not shared:
         source = (peer.root / rel).resolve()
         check(
             source != d and source not in d.parents and d not in source.parents,
@@ -156,6 +162,10 @@ def prepare(peer, state, work, n, row, local):
     policy.contract(incoming, n)
     check_revocation(peer, incoming, work)
     before = current(n, d)
+    check(
+        not shared or before and before == incoming,
+        "shared installation changed; inspect again",
+    )
     if not d.is_relative_to(state.parent.parent / "skills"):
         row["owner"] = "external or custom creation directory; review shared impact"
     # URL discovery strips a leading skills/ from the installation path.
@@ -230,6 +240,9 @@ def prepare(peer, state, work, n, row, local):
             if operations
             else ("IDENTICAL" if before == incoming else "RETAINED")
         )
+    if shared:
+        check(not operations and after == before, "cannot modify a shared installation")
+        row["action"] = "SHARED_INSTALLATION"
     # Required control files and behavior decisions must survive the projection.
     impact = consolidate.impact(incoming, n, local, False, before)
     if impact and before != incoming:
@@ -379,6 +392,8 @@ def plan(peer, state, work):
         unreadable_local=unreadable,
         advice="ADVISE_AGAINST_BLANKET_TRANSFER" if serious else "REVIEW_SELECTION",
     )
+    if peer.agent:
+        report["source_agent"] = peer.agent
     if peer.bundle:
         report["source_revision"] = peer.rev
     report["id"] = token(report)
@@ -398,7 +413,7 @@ def dependency_scope(rows, selected):
                 kind in ("optional", "related") and not rows[dep].get("behind")
             ):
                 continue
-            if rows[dep]["action"] == "IDENTICAL":
+            if rows[dep]["action"] in ("IDENTICAL", "SHARED_INSTALLATION"):
                 seen.add(dep)
                 pending.append(dep)
             else:
@@ -456,6 +471,7 @@ def selection(report, opt):
                     "INSTALL",
                     "UPDATE_FILES",
                     "IDENTICAL",
+                    "SHARED_INSTALLATION",
                     "RETAINED",
                     "DECISION_REQUIRED",
                 )
@@ -609,12 +625,7 @@ def parser():
     ap.add_argument("op", choices=["inspect", "pull"])
     ap.add_argument("name", nargs="?")
     ap.add_argument("--all", action="store_true")
-    src = ap.add_mutually_exclusive_group(required=True)
-    src.add_argument("--source")
-    src.add_argument("--host")
-    ap.add_argument("--hermes-home", default="~/.hermes")
-    ap.add_argument("--user")
-    ap.add_argument("--port", type=int)
+    agent_source.arguments(ap)
     ap.add_argument(
         "--ref",
         "--branch",
@@ -660,6 +671,7 @@ def main():
 
     os.umask(0o077)
     opt = parser().parse_args()
+    agent_source.resolve(opt)
     check(bool(opt.name) != opt.all, "supply one skill or --all")
     check((opt.source or opt.host or "").strip(), "--source or --host cannot be blank")
     if opt.approve is not None or opt.select is not None:

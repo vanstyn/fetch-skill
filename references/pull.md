@@ -11,6 +11,7 @@ Set `ID` to the fresh inspection’s `id` only after reviewing `rows`, the propo
 
 ## Source forms
 
+- `--source-agent coder` selects a named agent here. Add `--host desktop` for a remote agent. With an agent ID, `--hermes-home` is the base above `profiles/`. Keep the same selectors through inspection and pull. For example, `--host desktop --source-agent coder --hermes-home /srv/hermes` reads `/srv/hermes/profiles/coder/skills`. Replacing the profile or library invalidates the previous source identity; compare again.
 - `--host desktop` uses the SSH login defaults and remote `~/.hermes`. Optional `--user alice --port 2222 --hermes-home /absolute/profile` selects a different account, port or profile. A compact working-directory locator needs an explicit user, e.g. `alice@desktop:~/shared/daily-brief`.
 - `--source /shared/daily-brief` names a directory. A Hermes home or skills library lets the helper find siblings; an individual skill does not. See [shared directories](enclosed.md).
 - For a repository use the complete clone locator, e.g. `https://github.com/OWNER/REPO.git`, `git@github.com:OWNER/REPO.git`, `ssh://user@host/path/repo.git` or `file:///absolute/repo`. No browser paths, tokens, plain HTTP or embedded passwords. A URL can fetch history into private scratch. It never imports that history into an installed skill.

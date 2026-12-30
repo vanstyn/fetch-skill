@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+import agent_source as agents
 import child_env
 import engine as e
 import launch
@@ -288,7 +289,7 @@ def _notices(root, *paths, plain_only=False):
     return records
 
 
-def _remote(ssh, action, *args):
+def _remote(ssh, action, *args, guard=None):
     # Ship only trusted receiver functions, never a peer script or interpreter
     # from the skill. No site hooks, bytecode, cwd imports, or tar of a tree.
     helpers = [check, safe_path, sensitive_path, _directory, _descriptor]
@@ -296,7 +297,16 @@ def _remote(ssh, action, *args):
     action = action.removeprefix("plain-")
     if action in ("files", "notices"):
         helpers += [_checked_directory, _check_path, _read]
-    if action == "files":
+    if action in ("agents", "identity") or guard:
+        helpers.extend(
+            [agents.valid_id, agents.profile_path, agents.live, agents.identity]
+        )
+    if action == "agents":
+        helpers.append(agents.ids)
+        body = "print(json.dumps(ids(sys.argv[1], _directory)))"
+    elif action == "identity":
+        body = "print(json.dumps(identity(sys.argv[1],sys.argv[2],_directory)))"
+    elif action == "files":
         helpers.append(_snapshot)
         body = """
 for path, (executable, raw) in _snapshot(sys.argv[1], limit, plain_only=plain_only).items():
@@ -309,6 +319,33 @@ sys.stdout.buffer.write(b"end\\n")
     else:
         helpers.append(_catalog)
         body = "print(json.dumps(_catalog(*sys.argv[1:])))"
+    if guard:
+        # Buffer the bounded response until a second identity check. Keep
+        # profile data as arguments, never interpolate it into Python code.
+        root, name, pin = guard
+        args = (root, name, json.dumps(pin), *args)
+        body = (
+            """
+import io
+root,name,expected=sys.argv[1:4]
+del sys.argv[1:4]
+def validate():
+    check(identity(root,name,_directory)==json.loads(expected), "source changed")
+    home=profile_path(root,name)
+    path=Path(sys.argv[1]).expanduser().absolute()
+    check(path==home if catalog else path.is_relative_to(home/"skills"), "wrong source")
+validate()
+output=sys.stdout
+sys.stdout=io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+"""
+            + body
+            + """
+sys.stdout.flush()
+validate()
+output.buffer.write(sys.stdout.buffer.getvalue())
+sys.stdout=output
+"""
+        )
     script = (
         f"""
 import json, os, re, stat, sys
@@ -321,6 +358,7 @@ METADATA = {METADATA!r}
 GIT_MARKERS = {GIT_MARKERS!r}
 SKIP_DIRS = {SKIP_DIRS!r}
 plain_only = {plain_only}
+catalog = {action == "catalog"}
 limit = {e.MAX_SIZE}
 """
         + "\n".join(inspect.getsource(f) for f in helpers)
@@ -338,7 +376,15 @@ def notice_pairs(peer, batch, *, plain_only=False):
     action = "plain-notices" if plain_only else "notices"
     try:
         records = (
-            json.loads(_remote(peer.ssh, action, peer.root, *batch))
+            json.loads(
+                _remote(
+                    peer.ssh,
+                    action,
+                    peer.root,
+                    *batch,
+                    guard=getattr(peer, "guard", None),
+                )
+            )
             if peer.ssh
             else _notices(peer.root, *batch, plain_only=plain_only)
         )
@@ -379,10 +425,12 @@ def _unpack(data):
     return e.validate(files)
 
 
-def read_ssh(ssh, path, *, plain_only=False):
+def read_ssh(ssh, path, *, plain_only=False, guard=None):
     """Read a single bounded skill and recheck the sender's untrusted reply."""
     try:
-        files = _unpack(_remote(ssh, "plain-files" if plain_only else "files", path))
+        files = _unpack(
+            _remote(ssh, "plain-files" if plain_only else "files", path, guard=guard)
+        )
     except (OSError, ValueError):
         raise Stop("invalid source files") from None
     check("SKILL.md" in files, "missing SKILL.md")
@@ -480,6 +528,12 @@ def _locator(opt):
         and not CREDENTIAL_PATTERN.search(path.encode()),
         "unsafe source path",
     )
+    # Validate the supplied base first. Joining earlier normalizes forbidden
+    # components or makes a bare / or ~ appear to be a valid home.
+    name = getattr(opt, "source_agent", None)
+    if host and name and name != "default":
+        check(agents.valid_id(name), "invalid agent ID")
+        path = str(Path(path) / "profiles" / name)
     return "ssh" if host else "local", path, host
 
 
@@ -489,6 +543,8 @@ class Peer(sources.Peer):
         self.sshcmd = e.SSH[:]
         self.bundle = None
         self.pins = {}
+        self.agent = getattr(opt, "source_agent", None)
+        self.guard = None
         self.enclosed, self.extra_inventory, self.extras, self._extra_pins = (
             {},
             {},
@@ -522,9 +578,20 @@ class Peer(sources.Peer):
                 if opt.port is not None:
                     self.sshcmd.extend(["-p", str(opt.port)])
                 self.ssh = self.sshcmd + [host]
+                if self.agent:
+                    pin = json.loads(
+                        _remote(self.ssh, "identity", opt.agent_root, self.agent)
+                    )
+                    check(
+                        isinstance(pin, list)
+                        and len(pin) == 6
+                        and all(type(i) is int for i in pin),
+                        "invalid agent identity",
+                    )
+                    self.guard = (opt.agent_root, self.agent, pin)
                 mode = "home" if opt.host else "path"
                 directory, self.single, paths = json.loads(
-                    _remote(self.ssh, "catalog", path, mode)
+                    _remote(self.ssh, "catalog", path, mode, guard=self.guard)
                 )
                 check(
                     isinstance(directory, str)
@@ -555,17 +622,41 @@ class Peer(sources.Peer):
                         "redirected SSH catalog",
                     )
             else:
-                directory, self.single, paths = _catalog(path, "local")
+                if self.agent:
+                    pin = agents.identity(opt.agent_root, self.agent, _directory)
+                    self.guard = (opt.agent_root, self.agent, pin)
+                directory, self.single, paths = _catalog(
+                    path, "home" if self.agent else "local"
+                )
+                self.check_identity()
         except (OSError, TypeError, ValueError, RuntimeError):
             raise Stop("invalid or inaccessible source directory") from None
         self.root = Path(directory)
-        check(self.ssh or self.root != root, "source and target coincide")
+        check(self.ssh or self.agent or self.root != root, "source and target coincide")
         for rel in paths:
             check(not sensitive_path(rel), "invalid catalog entry")
             sources.register(self.items, rel)
         check(self.items or opt.compare_empty, "no source skills found")
         locator = f"{host}:{directory}:{opt.port}" if self.ssh else directory
+        if self.agent:
+            locator = json.dumps(["agent", self.transport, locator, self.agent, pin])
         self.key = e.digest(locator.encode())
+
+    def check_identity(self):
+        if self.guard and not self.ssh:
+            root, name, pin = self.guard
+            check(
+                agents.identity(root, name, _directory) == pin,
+                "source agent changed; inspect again",
+            )
+
+    def shared(self, name, directory):
+        return bool(
+            self.agent
+            and not self.ssh
+            and directory.exists()
+            and (self.root / self.items[name]).samefile(directory)
+        )
 
     def acquire(self, name, p):
         # Inheriting the URL constructor must not expose checkout acquisition.
@@ -574,7 +665,10 @@ class Peer(sources.Peer):
     def _files(self, name):
         check(isinstance(name, str) and name in self.items, "unknown source skill")
         if not self.bundle and not self.ssh:
-            return inventory(self.root / self.items[name], require_skill=True)
+            self.check_identity()
+            result = inventory(self.root / self.items[name], require_skill=True)
+            self.check_identity()
+            return result
         try:
             if self.bundle:
                 sub = self.subs[name]
@@ -586,7 +680,9 @@ class Peer(sources.Peer):
                 files = e.tree_files(self.repo, tree)
                 files = {p: v for p, v in files.items() if not _excluded_file(p)}
             else:
-                return read_ssh(self.ssh, self.root / self.items[name])
+                return read_ssh(
+                    self.ssh, self.root / self.items[name], guard=self.guard
+                )
         except (OSError, ValueError):
             raise Stop("invalid source files") from None
         for rel, (_, data) in files.items():
@@ -618,9 +714,11 @@ class Peer(sources.Peer):
                 for old, names in sources.successors(self).items()
                 if not sensitive_path(old)
             }
+        self.check_identity()
         paths = list(self.items.values())
         out = {}
         for i in range(0, len(paths), 128):
             for old, new in notice_pairs(self, paths[i : i + 128]):
                 out.setdefault(old, set()).add(new)
+        self.check_identity()
         return {k: sorted(v) for k, v in out.items()}

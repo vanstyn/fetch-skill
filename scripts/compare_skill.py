@@ -16,6 +16,7 @@ from types import SimpleNamespace
 # The adapter is local. Never import code from the catalog being compared.
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import agent_source
 import continuity
 import engine as e
 import policy
@@ -48,12 +49,7 @@ def options(build=False):
         )
     parser.add_argument("name", nargs="?")
     parser.add_argument("--all", action="store_true")
-    src = parser.add_mutually_exclusive_group(required=True)
-    src.add_argument("--source")
-    src.add_argument("--host")
-    parser.add_argument("--user")
-    parser.add_argument("--port", type=int)
-    parser.add_argument("--hermes-home", default="~/.hermes")
+    agent_source.arguments(parser)
     parser.add_argument(
         "--ref",
         default="HEAD",
@@ -100,6 +96,7 @@ def options(build=False):
     parser.add_argument("--return-hermes-home")
     parser.add_argument("--handoff", action="store_true")
     opt = parser.parse_args()
+    agent_source.resolve(opt)
     if build:
         check(
             opt.name

@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 USAGE = """fetch-skill: compare or pull on this receiver. No push.
+  launch.py agents [--host HOST]              list agent IDs only
   launch.py compare NAME|--all URI [options]    read only
   launch.py compare LOCAL URI --source-name OTHER    pair review only
   launch.py consolidate LOCAL URI --source-name OTHER --decisions FILE [--draft PATH]
@@ -22,7 +23,8 @@ USAGE = """fetch-skill: compare or pull on this receiver. No push.
 URI: https://github.com/OWNER/REPO.git, git@github.com:OWNER/REPO.git,
 ssh://user@host/path/repo.git, file:///absolute/repo or user@host:/path.
 For namespaces deeper than OWNER/REPO, use ssh:// instead of SCP syntax.
-Use --host HOST for a Hermes peer, --source PATH for a local directory.
+Instead of a URI, use --source-agent ID [--host HOST] for a named agent,
+--host HOST for a Hermes peer, or --source PATH for a local directory.
 Use compare --help or inspect --help for the mode-specific flags."""
 
 
@@ -69,10 +71,19 @@ def locator(value):
 
 def dispatch(argv):
     """Map an explicit verb to a fixed engine. Never parse natural language here."""
+    if argv and argv[0] == "agents":
+        return "agent_source.py", argv[1:]
     if argv and argv[0] == "split":
         if any(
             arg.partition("=")[0]
-            in {"--host", "--source", "--user", "--port", "--hermes-home"}
+            in {
+                "--host",
+                "--source",
+                "--source-agent",
+                "--user",
+                "--port",
+                "--hermes-home",
+            }
             for arg in argv[1:]
         ):
             raise SystemExit("split only rehearses the active receiver's library")
@@ -88,7 +99,7 @@ def dispatch(argv):
         directory = "://" not in args[1] and args[1].partition(":")[2].startswith(
             ("/", "~/")
         )
-        forbidden = {"--host", "--source", "--hermes-home", "--user"}
+        forbidden = {"--host", "--source", "--source-agent", "--hermes-home", "--user"}
         if directory:
             forbidden.add("--subdir")
         else:

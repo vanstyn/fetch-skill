@@ -1,13 +1,13 @@
 ---
 name: fetch-skill
-description: Use to compare, pull or combine Hermes skills via Git/SSH.
-version: 0.1.0
+description: Use to compare or pull skills across Hermes agents or Git.
+version: 0.2.0
 author: fetch-skill contributors
 license: MIT
 platforms: [macos, linux]
 metadata:
   hermes:
-    tags: [skills, git, ssh, compare, pull, transfer, portability]
+    tags: [skills, profiles, agents, git, ssh, compare, pull, transfer, portability]
     related_skills: []
 ---
 
@@ -26,6 +26,10 @@ Use `fetch-skill` for a request like “Use fetch-skill to compare the PDF helpe
 **Ask at real decision points.** In interactive Hermes sessions, use `clarify` for consequential choices such as keeping local changes, reconciling different objectives or selecting older dependencies. Explain what would change or be lost, recommend the least destructive viable option first, and include a way to decline. Offer only actions supported for this receiver and these inputs. If no interactive prompt is available, ask in chat or return the decision needed. No answer means no change. A strategy choice is not approval of an unseen plan or a substitute for security checks. Don't ask the owner to solve routine engineering problems.
 
 **Different names or independent implementations:** Compare before choosing a target. Distinguish installation name, functional purpose and proven history. Follow the cross-name review in `references/comparison.md` even in a fresh chat. Show material behavior differences and tradeoffs, ask the owner which behaviors to keep and what to call the result, and treat combining independent designs as creating a skill, not an ordinary update. Recommend a stronger reasoning model for complex policy or code reconciliation; the owner chooses. Similarity alone never authorizes a rename, replacement or merge.
+
+## Named agents
+
+For “from my coder agent here” use `--source-agent coder`. For “from the coder agent on desktop” add `--host desktop`. `default` is the base profile. A bare host is not a profile ID; clarify an ambiguous name. `--source-name` identifies a different **skill**, not an agent. Keep the receiver fixed to this chat. Do not switch profiles. Only list IDs with `agents` when requested. See [source forms](references/pull.md#source-forms) and [return instructions](references/handoff.md). Stop on `SHARED_INSTALLATION`: the two local views already share a copy.
 
 ## How to transfer
 
@@ -55,6 +59,8 @@ Use the installed helper’s `skill_dir`. Run these examples separately, never a
 ```sh
 S="${HERMES_SKILL_DIR}"
 python3 -I -B "$S/scripts/launch.py" compare --help
+python3 -I -B "$S/scripts/launch.py" compare example --source-agent coder
+python3 -I -B "$S/scripts/launch.py" inspect example --source-agent coder --host laptop
 python3 -I -B "$S/scripts/launch.py" compare example --host laptop --review
 python3 -I -B "$S/scripts/launch.py" inspect example https://github.com/OWNER/REPO.git --review
 ```
